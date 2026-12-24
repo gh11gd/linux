@@ -220,13 +220,7 @@ static unsigned long rb_event_size(unsigned long length)
 {
 	struct ring_buffer_event *event;
 
-	if (!length)
-		length++;
-
-	if (ring_buffer_event_needs_ext_len(length))
-		length += sizeof(event->array[0]);
-
-	return ALIGN(length + RB_EVNT_HDR_SIZE, RB_ARCH_ALIGNMENT);
+	return length + RB_EVNT_HDR_SIZE + sizeof(event->array[0]);
 }
 
 static struct ring_buffer_event *
@@ -242,14 +236,11 @@ rb_event_add_ts_extend(struct ring_buffer_event *event, u64 delta)
 static struct ring_buffer_event *
 simple_rb_reserve_next(struct simple_rb_per_cpu *cpu_buffer, unsigned long length, u64 timestamp)
 {
+	unsigned long ts_ext_size = 0, event_size = rb_event_size(length);
 	struct simple_buffer_page *tail = cpu_buffer->tail_page;
-	unsigned long event_size, array_size, ts_ext_size = 0;
 	struct ring_buffer_event *event;
 	u32 write, prev_write;
 	u64 time_delta;
-
-	event_size = rb_event_size(length);
-	array_size = event_size - RB_EVNT_HDR_SIZE;
 
 	time_delta = timestamp - cpu_buffer->write_stamp;
 
@@ -281,13 +272,9 @@ simple_rb_reserve_next(struct simple_rb_per_cpu *cpu_buffer, unsigned long lengt
 		time_delta = 0;
 	}
 
-	if (ring_buffer_event_needs_ext_len(length)) {
-		event->type_len = 0;
-		event->array[0] = array_size;
-	} else {
-		event->type_len = DIV_ROUND_UP(array_size, RB_ALIGNMENT);
-	}
+	event->type_len = 0;
 	event->time_delta = time_delta;
+	event->array[0] = event_size - RB_EVNT_HDR_SIZE;
 
 	return event;
 }
@@ -310,7 +297,7 @@ void *simple_ring_buffer_reserve(struct simple_rb_per_cpu *cpu_buffer, unsigned 
 
 	rb_event = simple_rb_reserve_next(cpu_buffer, length, timestamp);
 
-	return ring_buffer_event_needs_ext_len(length) ? &rb_event->array[1] : &rb_event->array[0];
+	return &rb_event->array[1];
 }
 EXPORT_SYMBOL_GPL(simple_ring_buffer_reserve);
 
