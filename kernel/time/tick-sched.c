@@ -270,7 +270,7 @@ static void tick_sched_do_timer(struct tick_sched *ts, ktime_t now)
 	}
 
 	if (tick_sched_flag_test(ts, TS_FLAG_INIDLE))
-		WRITE_ONCE_THIS_CPU(ts->got_idle_tick, 1);
+		ts->got_idle_tick = 1;
 }
 
 static void tick_sched_handle(struct tick_sched *ts, struct pt_regs *regs)
@@ -1032,28 +1032,6 @@ static void tick_nohz_full_stop_tick(struct tick_sched *ts, int cpu)
 	else
 		tick_nohz_retain_tick(ts);
 }
-
-void __tick_nohz_user_enter(void)
-{
-	struct tick_sched *ts;
-	int cpu;
-
-	lockdep_assert_irqs_disabled();
-
-	cpu = smp_processor_id();
-	if (!tick_nohz_full_cpu(cpu))
-		return;
-
-	ts = this_cpu_ptr(&tick_cpu_sched);
-	if (!tick_sched_flag_test(ts, TS_FLAG_NOHZ))
-		return;
-
-	if (tick_sched_flag_test(ts, TS_FLAG_STOPPED))
-		return;
-
-	if (can_stop_full_tick(cpu, ts))
-		tick_nohz_full_stop_tick(ts, cpu);
-}
 #endif /* CONFIG_NO_HZ_FULL */
 
 static void tick_nohz_restart_sched_tick(struct tick_sched *ts, ktime_t now)
@@ -1231,24 +1209,23 @@ static void tick_nohz_clock_wakeup(struct tick_sched *ts)
 /**
  * tick_nohz_idle_enter - prepare for entering idle on the current CPU
  *
- * Called with IRQs disabled on each idle loop iteration that enters
- * cpuidle. Only the first call enters dynticks idle.
+ * Called when we start the idle loop.
  */
 void tick_nohz_idle_enter(void)
 {
-	struct tick_sched *ts = this_cpu_ptr(&tick_cpu_sched);
+	struct tick_sched *ts;
 
-	lockdep_assert_irqs_disabled();
+	lockdep_assert_irqs_enabled();
 
-	if (tick_sched_flag_test(ts, TS_FLAG_INIDLE))
-		return;
+	local_irq_disable();
 
-	/* Only report the ticks of this dynticks idle period */
-	ts->got_idle_tick = 0;
+	ts = this_cpu_ptr(&tick_cpu_sched);
 	WARN_ON_ONCE(ts->timer_expires_base);
 	tick_sched_flag_set(ts, TS_FLAG_INIDLE);
 	ts->idle_entrytime = ktime_get();
 	tick_nohz_clock_sleep(ts);
+
+	local_irq_enable();
 }
 
 /**
@@ -1293,8 +1270,8 @@ bool tick_nohz_idle_got_tick(void)
 {
 	struct tick_sched *ts = this_cpu_ptr(&tick_cpu_sched);
 
-	if (READ_ONCE_THIS_CPU(ts->got_idle_tick)) {
-		WRITE_ONCE_THIS_CPU(ts->got_idle_tick, 0);
+	if (ts->got_idle_tick) {
+		ts->got_idle_tick = 0;
 		return true;
 	}
 	return false;
@@ -1380,6 +1357,23 @@ static void tick_nohz_dyntick_stop(struct tick_sched *ts, ktime_t now)
 	kcpustat_dyntick_stop(now, ts->last_tick - TICK_NSEC);
 }
 
+void tick_nohz_idle_restart_tick(void)
+{
+	struct tick_sched *ts = this_cpu_ptr(&tick_cpu_sched);
+
+	if (tick_sched_flag_test(ts, TS_FLAG_STOPPED)) {
+		/*
+		 * Update entrytime here in case the tick restart is due to temporary
+		 * polling on forced broadcast. The tick may be stopped again later within
+		 * the same idle trip. The idle_entrytime was updated recently but make sure
+		 * no tiny amount of idle time is accounted twice.
+		 */
+		ts->idle_entrytime = ktime_get();
+		tick_nohz_dyntick_stop(ts, ts->idle_entrytime);
+		tick_nohz_restart_sched_tick(ts, ts->idle_entrytime);
+	}
+}
+
 static void tick_nohz_idle_update_tick(struct tick_sched *ts, ktime_t now)
 {
 	if (tick_nohz_full_cpu(smp_processor_id()))
@@ -1403,20 +1397,15 @@ static void tick_nohz_idle_update_tick(struct tick_sched *ts, ktime_t now)
  *        as long as possible.
  *   2.2) If the tick has dependencies, restart the tick.
  *
- * Also called before polling idle, which is not dynticks idle: it may
- * therefore be called outside dynticks idle, with or without IRQs
- * disabled.
  */
 void tick_nohz_idle_exit(void)
 {
 	struct tick_sched *ts = this_cpu_ptr(&tick_cpu_sched);
 	ktime_t now;
 
-	guard(irqsave)();
+	local_irq_disable();
 
-	if (!tick_sched_flag_test(ts, TS_FLAG_INIDLE))
-		return;
-
+	WARN_ON_ONCE(!tick_sched_flag_test(ts, TS_FLAG_INIDLE));
 	WARN_ON_ONCE(ts->timer_expires_base);
 
 	tick_sched_flag_clear(ts, TS_FLAG_INIDLE);
@@ -1427,6 +1416,8 @@ void tick_nohz_idle_exit(void)
 		tick_nohz_dyntick_stop(ts, now);
 		tick_nohz_idle_update_tick(ts, now);
 	}
+
+	local_irq_enable();
 }
 
 /*
@@ -1514,11 +1505,13 @@ void tick_irq_enter(void)
 	tick_nohz_irq_enter();
 }
 
-static bool sched_skew_tick __ro_after_init;
+static int sched_skew_tick;
 
 static int __init skew_tick(char *str)
 {
-	return kstrtobool(str, &sched_skew_tick);
+	get_option(&str, &sched_skew_tick);
+
+	return 0;
 }
 early_param("skew_tick", skew_tick);
 
