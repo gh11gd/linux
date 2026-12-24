@@ -4,7 +4,7 @@
 
 #include <uapi/linux/types.h>
 
-#ifndef __ASSEMBLER__
+#ifndef __ASSEMBLY__
 
 #define DECLARE_BITMAP(name,bits) \
 	unsigned long name[BITS_TO_LONGS(bits)]
@@ -288,5 +288,5 @@ struct rcuwait {
 	struct task_struct __rcu *task;
 };
 
-#endif /*  __ASSEMBLER__ */
+#endif /*  __ASSEMBLY__ */
 #endif /* _LINUX_TYPES_H */

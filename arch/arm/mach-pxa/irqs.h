@@ -94,7 +94,7 @@
 
 #define PXA_NR_IRQS		(IRQ_BOARD_START)
 
-#ifndef __ASSEMBLER__
+#ifndef __ASSEMBLY__
 struct irq_data;
 struct pt_regs;
 

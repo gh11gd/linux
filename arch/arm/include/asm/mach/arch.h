@@ -7,7 +7,7 @@
 
 #include <linux/types.h>
 
-#ifndef __ASSEMBLER__
+#ifndef __ASSEMBLY__
 #include <linux/reboot.h>
 
 struct tag;

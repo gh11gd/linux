@@ -23,7 +23,7 @@
 
 #include <uapi/linux/edd.h>
 
-#ifndef __ASSEMBLER__
+#ifndef __ASSEMBLY__
 extern struct edd edd;
-#endif				/*!__ASSEMBLER__ */
+#endif				/*!__ASSEMBLY__ */
 #endif				/* _LINUX_EDD_H */

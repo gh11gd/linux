@@ -13,7 +13,7 @@
 #ifndef __ASM_ASSEMBLER_H__
 #define __ASM_ASSEMBLER_H__
 
-#ifndef __ASSEMBLER__
+#ifndef __ASSEMBLY__
 #error "Only include this from assembly code"
 #endif
 

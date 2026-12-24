@@ -22,7 +22,7 @@
 #define NO_IRQ	((unsigned int)(-1))
 #endif
 
-#ifndef __ASSEMBLER__
+#ifndef __ASSEMBLY__
 struct irqaction;
 struct pt_regs;
 

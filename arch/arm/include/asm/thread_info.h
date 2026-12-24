@@ -33,7 +33,7 @@
 
 #define OVERFLOW_STACK_SIZE	SZ_4K
 
-#ifndef __ASSEMBLER__
+#ifndef __ASSEMBLY__
 
 struct task_struct;
 
