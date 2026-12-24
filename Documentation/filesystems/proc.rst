@@ -1681,8 +1681,8 @@ To see which character device lines are currently used for the system console
 /dev/console, you may simply look into the file /proc/consoles::
 
   > cat /proc/consoles
-  ttyS0                -W- (EC Np a)    4:64
-  tty0                 -WU (E   p  )    4:1
+  tty0                 -WU (ECp)       4:7
+  ttyS0                -W- (Ep)        4:64
 
 The columns are:
 
@@ -1696,8 +1696,7 @@ The columns are:
 | flags              | * E = it is enabled                                   |
 |                    | * C = it is preferred console                         |
 |                    | * B = it is primary boot console                      |
-|                    | * N = it is an nbcon console                          |
-|                    | * p = it replays printk backlog on registration       |
+|                    | * p = it is used for printk buffer                    |
 |                    | * b = it is not a TTY but a Braille device            |
 |                    | * a = it is safe to use when cpu is offline           |
 +--------------------+-------------------------------------------------------+
