@@ -421,30 +421,11 @@ static int msi_capability_init(struct pci_dev *dev, int nvec,
 	return __msi_capability_init(dev, nvec, masks);
 }
 
-static int pci_do_enable_msi_range(struct pci_dev *dev, int minvec, int nvec,
-				   struct irq_affinity *affd)
-{
-	for (int rc; ; nvec = rc) {
-		if (affd) {
-			nvec = irq_calc_affinity_vectors(minvec, nvec, affd);
-			if (nvec < minvec)
-				return -ENOSPC;
-		}
-
-		rc = msi_capability_init(dev, nvec, affd);
-		if (rc == 0)
-			return nvec;
-		if (rc < 0)
-			return rc;
-		if (rc < minvec)
-			return -ENOSPC;
-	}
-}
-
 int __pci_enable_msi_range(struct pci_dev *dev, int minvec, int maxvec,
 			   struct irq_affinity *affd)
 {
-	int nvec, rc;
+	int nvec;
+	int rc;
 
 	if (!pci_msi_supported(dev, minvec) || dev->current_state != PCI_D0)
 		return -EINVAL;
@@ -481,10 +462,24 @@ int __pci_enable_msi_range(struct pci_dev *dev, int minvec, int maxvec,
 	if (nvec > maxvec)
 		nvec = maxvec;
 
-	rc = pci_do_enable_msi_range(dev, minvec, nvec, affd);
-	if (rc < 0)
-		pci_cond_remove_msi_device_domain(dev);
-	return rc;
+	for (;;) {
+		if (affd) {
+			nvec = irq_calc_affinity_vectors(minvec, nvec, affd);
+			if (nvec < minvec)
+				return -ENOSPC;
+		}
+
+		rc = msi_capability_init(dev, nvec, affd);
+		if (rc == 0)
+			return nvec;
+
+		if (rc < 0)
+			return rc;
+		if (rc < minvec)
+			return -ENOSPC;
+
+		nvec = rc;
+	}
 }
 
 /**
@@ -641,10 +636,11 @@ static int msix_setup_msi_descs(struct pci_dev *dev, struct msix_entry *entries,
 {
 	int ret = 0, i, vec_count = pci_msix_vec_count(dev);
 	struct irq_affinity_desc *curmsk;
+	struct msi_desc desc;
+
+	memset(&desc, 0, sizeof(desc));
 
 	for (i = 0, curmsk = masks; i < nvec; i++, curmsk++) {
-		struct msi_desc desc = { };
-
 		desc.msi_index = entries ? entries[i].entry : i;
 		desc.affinity = masks ? curmsk : NULL;
 		desc.pci.msi_attrib.is_virtual = desc.msi_index >= vec_count;
@@ -804,26 +800,6 @@ static bool pci_msix_validate_entries(struct pci_dev *dev, struct msix_entry *en
 	return true;
 }
 
-static int pci_do_enable_msix_range(struct pci_dev *dev, struct msix_entry *entries, int minvec,
-				    int nvec, struct irq_affinity *affd)
-{
-	for (int rc; ; nvec = rc) {
-		if (affd) {
-			nvec = irq_calc_affinity_vectors(minvec, nvec, affd);
-			if (nvec < minvec)
-				return -ENOSPC;
-		}
-
-		rc = msix_capability_init(dev, entries, nvec, affd);
-		if (rc == 0)
-			return nvec;
-		if (rc < 0)
-			return rc;
-		if (rc < minvec)
-			return -ENOSPC;
-	}
-}
-
 int __pci_enable_msix_range(struct pci_dev *dev, struct msix_entry *entries, int minvec,
 			    int maxvec, struct irq_affinity *affd, int flags)
 {
@@ -872,10 +848,24 @@ int __pci_enable_msix_range(struct pci_dev *dev, struct msix_entry *entries, int
 	if (!pci_setup_msix_device_domain(dev, hwsize))
 		return -ENODEV;
 
-	rc = pci_do_enable_msix_range(dev, entries, minvec, nvec, affd);
-	if (rc < 0)
-		pci_cond_remove_msi_device_domain(dev);
-	return rc;
+	for (;;) {
+		if (affd) {
+			nvec = irq_calc_affinity_vectors(minvec, nvec, affd);
+			if (nvec < minvec)
+				return -ENOSPC;
+		}
+
+		rc = msix_capability_init(dev, entries, nvec, affd);
+		if (rc == 0)
+			return nvec;
+
+		if (rc < 0)
+			return rc;
+		if (rc < minvec)
+			return -ENOSPC;
+
+		nvec = rc;
+	}
 }
 
 void __pci_restore_msix_state(struct pci_dev *dev)

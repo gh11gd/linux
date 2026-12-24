@@ -53,11 +53,9 @@ void pci_disable_msi(struct pci_dev *dev)
 	if (!pci_msi_enabled() || !dev || !dev->msi_enabled)
 		return;
 
-	scoped_guard(msi_descs_lock, &dev->dev) {
-		pci_msi_shutdown(dev);
-		pci_free_msi_irqs(dev);
-	}
-	pci_cond_remove_msi_device_domain(dev);
+	guard(msi_descs_lock)(&dev->dev);
+	pci_msi_shutdown(dev);
+	pci_free_msi_irqs(dev);
 }
 EXPORT_SYMBOL(pci_disable_msi);
 
@@ -197,11 +195,9 @@ void pci_disable_msix(struct pci_dev *dev)
 	if (!pci_msi_enabled() || !dev || !dev->msix_enabled)
 		return;
 
-	scoped_guard(msi_descs_lock, &dev->dev) {
-		pci_msix_shutdown(dev);
-		pci_free_msi_irqs(dev);
-	}
-	pci_cond_remove_msi_device_domain(dev);
+	guard(msi_descs_lock)(&dev->dev);
+	pci_msix_shutdown(dev);
+	pci_free_msi_irqs(dev);
 }
 EXPORT_SYMBOL(pci_disable_msix);
 
