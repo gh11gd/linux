@@ -560,11 +560,9 @@ static int mipid_spi_probe(struct spi_device *spi)
 
 	/* This will de-assert RESET if active */
 	md->reset = gpiod_get(&spi->dev, "reset", GPIOD_OUT_LOW);
-	if (IS_ERR(md->reset)) {
-		r = dev_err_probe(&spi->dev, PTR_ERR(md->reset),
-				  "no reset GPIO line\n");
-		goto free_md;
-	}
+	if (IS_ERR(md->reset))
+		return dev_err_probe(&spi->dev, PTR_ERR(md->reset),
+				     "no reset GPIO line\n");
 
 	spi->mode = SPI_MODE_0;
 	md->spi = spi;
@@ -573,14 +571,12 @@ static int mipid_spi_probe(struct spi_device *spi)
 
 	r = mipid_detect(md);
 	if (r < 0)
-		goto put_reset;
+		goto free_md;
 
 	omapfb_register_panel(&md->panel);
 
 	return 0;
 
-put_reset:
-	gpiod_put(md->reset);
 free_md:
 	kfree(md);
 	return r;
@@ -593,7 +589,6 @@ static void mipid_spi_remove(struct spi_device *spi)
 	/* Asserts RESET */
 	gpiod_set_value(md->reset, 1);
 	mipid_disable(&md->panel);
-	gpiod_put(md->reset);
 	kfree(md);
 }
 
