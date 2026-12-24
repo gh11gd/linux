@@ -11,8 +11,6 @@
 #include <linux/types.h>
 #include <vdso/gettime.h>
 
-#include "../../../lib/vdso/gettimeofday.c"
-
 #if _MIPS_SIM != _MIPS_SIM_ABI64
 
 #ifdef CONFIG_COMPAT_32BIT_TIME

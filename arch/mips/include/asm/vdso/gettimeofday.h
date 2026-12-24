@@ -14,6 +14,7 @@
 #ifndef __ASSEMBLER__
 
 #include <asm/vdso/vdso.h>
+#include <asm/clocksource.h>
 #include <asm/unistd.h>
 #include <asm/vdso.h>
 

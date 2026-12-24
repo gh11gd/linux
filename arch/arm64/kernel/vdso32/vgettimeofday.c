@@ -8,8 +8,6 @@
 #define BUILD_VDSO32_64
 #include <vdso/gettime.h>
 
-#include "../../../../lib/vdso/gettimeofday.c"
-
 #ifdef CONFIG_COMPAT_32BIT_TIME
 int __vdso_clock_gettime(clockid_t clock,
 			 struct old_timespec32 *ts)

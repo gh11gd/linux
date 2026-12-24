@@ -40,8 +40,10 @@ struct vdso_arch_data {
 			 BIT(CLOCK_MONOTONIC_COARSE))
 #define VDSO_RAW	(BIT(CLOCK_MONOTONIC_RAW))
 #define VDSO_AUX	__GENMASK(CLOCK_AUX_LAST, CLOCK_AUX)
-#define VDSO_ALARM	(BIT(CLOCK_BOOTTIME_ALARM)	| \
-			 BIT(CLOCK_REALTIME_ALARM))
+
+#define CS_HRES_COARSE	0
+#define CS_RAW		1
+#define CS_BASES	(CS_RAW + 1)
 
 /**
  * struct vdso_timestamp - basetime per clock_id
@@ -50,11 +52,11 @@ struct vdso_arch_data {
  *
  * There is one vdso_timestamp object in vvar for each vDSO-accelerated
  * clock_id. For high-resolution clocks, this encodes the time
- * corresponding to vdso_clock.cycle_last. For coarse clocks this encodes
+ * corresponding to vdso_time_data.cycle_last. For coarse clocks this encodes
  * the actual time.
  *
  * To be noticed that for highres clocks nsec is left-shifted by
- * vdso_clock.shift.
+ * vdso_time_data[x].shift.
  */
 struct vdso_timestamp {
 	u64	sec;
@@ -109,13 +111,12 @@ struct vdso_clock {
  * struct vdso_time_data - vdso datapage representation
  * @arch_data:		architecture specific data (optional, defaults
  *			to an empty struct)
- * @hres_coarse:	high and coarse resolution clocksource related data
- * @raw:		raw clocksource related data
+ * @clock_data:		clocksource related data (array)
  * @aux_clock_data:	auxiliary clocksource related data (array)
  * @tz_minuteswest:	minutes west of Greenwich
  * @tz_dsttime:		type of DST correction
  * @hrtimer_res:	hrtimer resolution
- * @alarmclock_mask:	Mask to enable alarmclock readout at runtime
+ * @__unused:		unused
  *
  * vdso_time_data will be accessed by 64 bit and compat code at the same time
  * so we should be careful before modifying this structure.
@@ -127,14 +128,13 @@ struct vdso_clock {
 struct vdso_time_data {
 	struct arch_vdso_time_data	arch_data;
 
-	struct vdso_clock		hres_coarse;
-	struct vdso_clock		raw;
+	struct vdso_clock		clock_data[CS_BASES];
 	struct vdso_clock		aux_clock_data[MAX_AUX_CLOCKS];
 
 	s32				tz_minuteswest;
 	s32				tz_dsttime;
 	u32				hrtimer_res;
-	u32				alarmclock_mask;
+	u32				__unused;
 } ____cacheline_aligned;
 
 /**
