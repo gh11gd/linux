@@ -687,10 +687,8 @@ sub get_mandatory_config {
     }
 }
 
-sub make_time {
+sub show_time {
     my ($time) = @_;
-
-    my $t = "";
 
     my $hours = 0;
     my $minutes = 0;
@@ -705,29 +703,19 @@ sub make_time {
     }
 
     if ($hours > 0) {
-	$t .= "$hours hour";
-	$t .= "s" if ($hours > 1);
-	$t .= " ";
+	doprint "$hours hour";
+	doprint "s" if ($hours > 1);
+	doprint " ";
     }
 
     if ($minutes > 0) {
-	$t .= "$minutes minute";
-	$t .= "s" if ($minutes > 1);
-	$t .= " ";
+	doprint "$minutes minute";
+	doprint "s" if ($minutes > 1);
+	doprint " ";
     }
 
-    $t .= "$time second";
-    $t .= "s" if ($time != 1);
-
-    return $t;
-}
-
-sub show_time {
-    my ($time) = @_;
-
-    my $this_time = make_time $time;
-
-    doprint $this_time;
+    doprint "$time second";
+    doprint "s" if ($time != 1);
 }
 
 sub print_times {
@@ -1622,14 +1610,11 @@ sub run_post_ktest {
     $post_ktest_done = 1;
 }
 
-my $total_run_time;
-
 sub show_run_time {
     return if (!$start_run_time);
     my $end_run_time = time;
-    $total_run_time = $end_run_time - $start_run_time;
     doprint "\n   Total run time: ";
-    show_time($total_run_time);
+    show_time($end_run_time - $start_run_time);
     doprint "\n";
 }
 
@@ -4370,11 +4355,6 @@ sub do_send_mail {
     print HEAD "To: $mailto\n";
     print HEAD "Subject: $subject\n\n";
     print HEAD "$message\n";
-    if (defined($total_run_time)) {
-	print HEAD "\n   Total run time: ";
-	my $t = make_time $total_run_time;
-	print HEAD "$t\n";
-    }
     close HEAD;
 
     if (!defined($mail_command)) {
@@ -4794,12 +4774,12 @@ if ($opt{"POWEROFF_ON_SUCCESS"}) {
 
 doprint "\n    $successes of $opt{NUM_TESTS} tests were successful\n\n";
 
-show_run_time();
-
 if ($email_when_finished) {
     send_email("KTEST: Your test has finished!",
 	"$successes of $opt{NUM_TESTS} tests started at $script_start_time were successful!");
 }
+
+show_run_time();
 
 if (defined($opt{"LOG_FILE"})) {
     print "\n See $opt{LOG_FILE} for the record of results.\n\n";
