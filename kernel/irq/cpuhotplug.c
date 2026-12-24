@@ -171,10 +171,12 @@ static bool migrate_one_irq(struct irq_desc *desc)
 void irq_migrate_all_off_this_cpu(void)
 {
 	struct irq_desc *desc;
+	unsigned int irq;
 
-	for_each_active_irq_desc(desc) {
+	for_each_active_irq(irq) {
 		bool affinity_broken;
 
+		desc = irq_to_desc(irq);
 		scoped_guard(raw_spinlock, &desc->lock) {
 			affinity_broken = migrate_one_irq(desc);
 			if (affinity_broken && desc->affinity_notify)
@@ -182,7 +184,7 @@ void irq_migrate_all_off_this_cpu(void)
 		}
 		if (affinity_broken) {
 			pr_debug_ratelimited("IRQ %u: no longer affine to CPU%u\n",
-					    irq_desc_get_irq(desc), smp_processor_id());
+					    irq, smp_processor_id());
 		}
 	}
 }
@@ -231,9 +233,11 @@ static void irq_restore_affinity_of_irq(struct irq_desc *desc, unsigned int cpu)
 int irq_affinity_online_cpu(unsigned int cpu)
 {
 	struct irq_desc *desc;
+	unsigned int irq;
 
 	irq_lock_sparse();
-	for_each_active_irq_desc(desc) {
+	for_each_active_irq(irq) {
+		desc = irq_to_desc(irq);
 		scoped_guard(raw_spinlock_irq, &desc->lock)
 			irq_restore_affinity_of_irq(desc, cpu);
 	}
