@@ -1166,13 +1166,13 @@ static int action_op(const char *inval, char *outval)
 	int rv;
 
 	if (outval)
-		strscpy(outval, action, sizeof(action));
+		strcpy(outval, action);
 
 	if (!inval)
 		return 0;
 	rv = action_op_set_val(inval);
 	if (!rv)
-		strscpy(action, inval, sizeof(action));
+		strcpy(action, inval);
 	return rv;
 }
 
@@ -1198,13 +1198,13 @@ static int preaction_op(const char *inval, char *outval)
 	int rv;
 
 	if (outval)
-		strscpy(outval, preaction, sizeof(preaction));
+		strcpy(outval, preaction);
 
 	if (!inval)
 		return 0;
 	rv = preaction_op_set_val(inval);
 	if (!rv)
-		strscpy(preaction, inval, sizeof(preaction));
+		strcpy(preaction, inval);
 	return 0;
 }
 
@@ -1226,14 +1226,14 @@ static int preop_op(const char *inval, char *outval)
 	int rv;
 
 	if (outval)
-		strscpy(outval, preop, sizeof(preop));
+		strcpy(outval, preop);
 
 	if (!inval)
 		return 0;
 
 	rv = preop_op_set_val(inval);
 	if (!rv)
-		strscpy(preop, inval, sizeof(preop));
+		strcpy(preop, inval);
 	return 0;
 }
 
