@@ -25,6 +25,7 @@ struct ocelot_reset_context {
 	void __iomem *base;
 	struct regmap *cpu_ctrl;
 	const struct reset_props *props;
+	struct notifier_block restart_handler;
 };
 
 #define BIT_OFF_INVALID				32
@@ -37,9 +38,12 @@ struct ocelot_reset_context {
 #define IF_SI_OWNER_SIBM			1
 #define IF_SI_OWNER_SIMC			2
 
-static int ocelot_restart_handle(struct sys_off_data *data)
+static int ocelot_restart_handle(struct notifier_block *this,
+				 unsigned long mode, void *cmd)
 {
-	struct ocelot_reset_context *ctx = data->cb_data;
+	struct ocelot_reset_context *ctx = container_of(this, struct
+							ocelot_reset_context,
+							restart_handler);
 	u32 if_si_owner_bit = ctx->props->if_si_owner_bit;
 
 	/* Make sure the core is not protected from reset */
@@ -83,10 +87,11 @@ static int ocelot_reset_probe(struct platform_device *pdev)
 		return PTR_ERR(ctx->cpu_ctrl);
 	}
 
-	err = devm_register_sys_off_handler(dev, SYS_OFF_MODE_RESTART, 192,
-					    ocelot_restart_handle, ctx);
+	ctx->restart_handler.notifier_call = ocelot_restart_handle;
+	ctx->restart_handler.priority = 192;
+	err = register_restart_handler(&ctx->restart_handler);
 	if (err)
-		dev_err(dev, "can't register restart handler (err=%d)\n", err);
+		dev_err(dev, "can't register restart notifier (err=%d)\n", err);
 
 	return err;
 }

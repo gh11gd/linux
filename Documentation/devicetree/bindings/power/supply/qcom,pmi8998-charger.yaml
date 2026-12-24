@@ -19,17 +19,14 @@ properties:
     maxItems: 1
 
   interrupts:
-    minItems: 4
-    maxItems: 5
+    maxItems: 4
 
   interrupt-names:
-    minItems: 4
     items:
       - const: usb-plugin
       - const: bat-ov
       - const: wdog-bark
       - const: usbin-icl-change
-      - const: chg-state-change
 
   io-channels:
     items:

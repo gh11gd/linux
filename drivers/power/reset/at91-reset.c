@@ -374,15 +374,21 @@ static int at91_reset_probe(struct platform_device *pdev)
 	reset->nb.notifier_call = at91_reset;
 	reset->nb.priority = 192;
 
-	reset->sclk = devm_clk_get_enabled(&pdev->dev, NULL);
+	reset->sclk = devm_clk_get(&pdev->dev, NULL);
 	if (IS_ERR(reset->sclk))
 		return PTR_ERR(reset->sclk);
+
+	ret = clk_prepare_enable(reset->sclk);
+	if (ret) {
+		dev_err(&pdev->dev, "Could not enable slow clock\n");
+		return ret;
+	}
 
 	platform_set_drvdata(pdev, reset);
 
 	ret = at91_rcdev_init(reset, pdev);
 	if (ret)
-		return ret;
+		goto disable_clk;
 
 	if (of_device_is_compatible(pdev->dev.of_node, "microchip,sam9x60-rstc")) {
 		u32 val = readl(reset->rstc_base + AT91_RSTC_MR);
@@ -393,7 +399,7 @@ static int at91_reset_probe(struct platform_device *pdev)
 
 	ret = register_restart_handler(&reset->nb);
 	if (ret)
-		return ret;
+		goto disable_clk;
 
 	ret = device_create_file(&pdev->dev, &dev_attr_power_on_reason);
 	if (ret) {
@@ -404,6 +410,10 @@ static int at91_reset_probe(struct platform_device *pdev)
 	dev_info(&pdev->dev, "Starting after %s\n", at91_reset_reason(reset));
 
 	return 0;
+
+disable_clk:
+	clk_disable_unprepare(reset->sclk);
+	return ret;
 }
 
 static void at91_reset_remove(struct platform_device *pdev)
@@ -411,6 +421,7 @@ static void at91_reset_remove(struct platform_device *pdev)
 	struct at91_reset *reset = platform_get_drvdata(pdev);
 
 	unregister_restart_handler(&reset->nb);
+	clk_disable_unprepare(reset->sclk);
 }
 
 static struct platform_driver at91_reset_driver = {

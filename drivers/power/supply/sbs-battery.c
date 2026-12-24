@@ -424,8 +424,7 @@ static int sbs_read_string_data_fallback(struct i2c_client *client, u8 address, 
 	return ret;
 }
 
-static int sbs_read_string_data(struct i2c_client *client, u8 address,
-				char *values, size_t size)
+static int sbs_read_string_data(struct i2c_client *client, u8 address, char *values)
 {
 	struct sbs_info *chip = i2c_get_clientdata(client);
 	int retries = chip->i2c_retry_count;
@@ -441,7 +440,7 @@ static int sbs_read_string_data(struct i2c_client *client, u8 address,
 	}
 
 	while (retries > 0) {
-		ret = i2c_smbus_read_block_data(client, address, size - 1, values);
+		ret = i2c_smbus_read_block_data(client, address, values);
 		if (ret >= 0)
 			break;
 		retries--;
@@ -710,8 +709,7 @@ static const char *sbs_get_constant_string(struct sbs_info *chip,
 
 		addr = sbs_data[ret].addr;
 
-		ret = sbs_read_string_data(chip->client, addr, buf,
-					   sizeof(chip->strings[0]));
+		ret = sbs_read_string_data(chip->client, addr, buf);
 		if (ret < 0)
 			return ERR_PTR(ret);
 	}
@@ -1253,7 +1251,8 @@ static int sbs_suspend(struct device *dev)
 	struct sbs_info *chip = i2c_get_clientdata(client);
 	int ret;
 
-	cancel_delayed_work_sync(&chip->work);
+	if (chip->poll_time > 0)
+		cancel_delayed_work_sync(&chip->work);
 
 	if (chip->flags & SBS_FLAGS_TI_BQ20ZX5) {
 		/* Write to manufacturer access with sleep command. */

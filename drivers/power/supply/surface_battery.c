@@ -417,14 +417,9 @@ static void spwr_external_power_changed(struct power_supply *psy)
 	 * event for the state (charging/discharging) change. Furthermore it
 	 * may take some time until the state is updated on the battery.
 	 * Schedule an update to solve this.
-	 *
-	 * Use the freezable workqueue so that the update does not run while
-	 * the system is suspending, when the EC can no longer be reached.
-	 * surface_battery_resume() rechecks the full state anyway.
 	 */
 
-	queue_delayed_work(system_freezable_wq, &bat->update_work,
-			   SPWR_AC_BAT_UPDATE_DELAY);
+	schedule_delayed_work(&bat->update_work, SPWR_AC_BAT_UPDATE_DELAY);
 }
 
 
