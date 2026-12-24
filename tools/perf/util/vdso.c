@@ -126,19 +126,13 @@ void machine__exit_vdso(struct machine *machine)
 
 static struct dso *__machine__addnew_vdso(struct machine *machine, const char *short_name,
 					  const char *long_name)
-	__must_hold(&machine->dsos.lock)
 {
 	struct dso *dso;
 
 	dso = dso__new(short_name);
 	if (dso != NULL) {
-		/*
-		 * Set the long name before adding to machine->dsos so that
-		 * __dsos__add() inserts it in sorted order without needing to
-		 * re-take machine->dsos.lock.
-		 */
-		dso__set_long_name(dso, long_name, false);
 		__dsos__add(&machine->dsos, dso);
+		dso__set_long_name(dso, long_name, false);
 	}
 
 	return dso;
@@ -256,19 +250,15 @@ static struct dso *__machine__findnew_compat(struct machine *machine,
 	const char *file_name;
 	struct dso *dso;
 
-	down_write(&machine->dsos.lock);
-	dso = __dsos__find(&machine->dsos, vdso_file->dso_name, true, /*write_locked=*/true);
+	dso = dsos__find(&machine->dsos, vdso_file->dso_name, true);
 	if (dso)
-		goto out_unlock;
+		return dso;
 
 	file_name = vdso__get_compat_file(vdso_file);
 	if (!file_name)
-		goto out_unlock;
+		return NULL;
 
-	dso = __machine__addnew_vdso(machine, vdso_file->dso_name, file_name);
-out_unlock:
-	up_write(&machine->dsos.lock);
-	return dso;
+	return __machine__addnew_vdso(machine, vdso_file->dso_name, file_name);
 }
 
 static int __machine__findnew_vdso_compat(struct machine *machine,
@@ -342,41 +332,36 @@ struct dso *machine__findnew_vdso(struct machine *machine,
 {
 	struct vdso_info *vdso_info;
 	struct dso *dso = NULL;
-	const char *file;
+	char *file;
+
+	if (!machine->vdso_info)
+		machine->vdso_info = vdso_info__new();
+
+	vdso_info = machine->vdso_info;
+	if (!vdso_info)
+		return NULL;
 
 	dso = machine__find_vdso(machine, thread);
 	if (dso)
 		return dso;
 
-	down_write(&machine->dsos.lock);
-	if (!machine->vdso_info)
-		machine->vdso_info = vdso_info__new();
-
-	vdso_info = machine->vdso_info;
-	if (!vdso_info) {
-		up_write(&machine->dsos.lock);
-		return NULL;
-	}
-
 #if BITS_PER_LONG == 64
-	up_write(&machine->dsos.lock);
 	if (__machine__findnew_vdso_compat(machine, thread, vdso_info, &dso))
 		return dso;
-	down_write(&machine->dsos.lock);
 #endif
 
-	dso = __dsos__find(&machine->dsos, DSO__NAME_VDSO, true, /*write_locked=*/true);
-	if (!dso) {
-		file = get_file(&vdso_info->vdso);
-		if (file)
-			dso = __machine__addnew_vdso(machine, DSO__NAME_VDSO, file);
-	}
-	up_write(&machine->dsos.lock);
+	dso = dsos__find(&machine->dsos, DSO__NAME_VDSO, true);
+	if (dso)
+		return dso;
 
-	return dso;
+	file = get_file(&vdso_info->vdso);
+	if (!file)
+		return NULL;
+
+	return __machine__addnew_vdso(machine, DSO__NAME_VDSO, file);
 }
 
-bool dso__is_vdso(const struct dso *dso)
+bool dso__is_vdso(struct dso *dso)
 {
 	return !strcmp(dso__short_name(dso), DSO__NAME_VDSO) ||
 	       !strcmp(dso__short_name(dso), DSO__NAME_VDSO32) ||

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1
 #include <string.h>
 #include "trace/beauty/beauty.h"
-#include "util/pmus.h"
 #include "util/evsel_fprintf.h"
 #include <linux/perf_event.h>
 
@@ -76,8 +75,7 @@ static size_t perf_event_attr___scnprintf(struct perf_event_attr *attr, char *bf
 		.bf	 = bf,
 	};
 
-	perf_event_attr__fprintf(stdout, attr, attr__fprintf, &args,
-				 host_pmus());
+	perf_event_attr__fprintf(stdout, attr, attr__fprintf, &args);
 	return args.printed + scnprintf(bf + args.printed, size - args.printed, " }");
 }
 

@@ -19,8 +19,6 @@ TEST_RESULT=0
 # include working environment
 . "$DIR_PATH/../common/init.sh"
 
-require_root
-
 if ! check_kprobes_available; then
 	print_overall_skipped
 	exit 2

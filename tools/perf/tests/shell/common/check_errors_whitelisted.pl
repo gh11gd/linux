@@ -1,13 +1,13 @@
 #!/usr/bin/perl
 # SPDX-License-Identifier: GPL-2.0
 
-$allowlist_file = shift;
+$whitelist_file = shift;
 
-if (defined $allowlist_file)
+if (defined $whitelist_file)
 {
-	open (INFILE, $allowlist_file) or die "Checker error: Unable to open the allowlist file: $allowlist_file\n";
+	open (INFILE, $whitelist_file) or die "Checker error: Unable to open the whitelist file: $whitelist_file\n";
 	@regexps = <INFILE>;
-	close INFILE or die "Checker error: Unable to close the allowlist file: $allowlist_file\n";
+	close INFILE or die "Checker error: Unable to close the whitelist file: $whitelist_file\n";
 }
 else
 {

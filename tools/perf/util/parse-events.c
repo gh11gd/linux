@@ -85,7 +85,7 @@ static char *get_config_name(const struct parse_events_terms *head_terms)
 }
 
 static struct perf_cpu_map *get_config_cpu(const struct parse_events_terms *head_terms,
-					   struct parse_events_state *parse_state)
+					   bool fake_pmu)
 {
 	struct parse_events_term *term;
 	struct perf_cpu_map *cpus = NULL;
@@ -102,8 +102,7 @@ static struct perf_cpu_map *get_config_cpu(const struct parse_events_terms *head
 		if (term->type_val == PARSE_EVENTS__TERM_TYPE_NUM) {
 			term_cpus = perf_cpu_map__new_int(term->val.num);
 		} else {
-			struct perf_pmu *pmu = perf_pmus__find(parse_state->pmus,
-							       term->val.str);
+			struct perf_pmu *pmu = perf_pmus__find(term->val.str);
 
 			if (pmu) {
 				term_cpus = pmu->is_core && perf_cpu_map__is_empty(pmu->cpus)
@@ -111,7 +110,7 @@ static struct perf_cpu_map *get_config_cpu(const struct parse_events_terms *head
 					    : perf_cpu_map__get(pmu->cpus);
 			} else {
 				term_cpus = perf_cpu_map__new(term->val.str);
-				if (!term_cpus && parse_state->fake_pmu) {
+				if (!term_cpus && fake_pmu) {
 					/*
 					 * Assume the PMU string makes sense on a different
 					 * machine and fake a value with all online CPUs.
@@ -175,8 +174,7 @@ static struct evsel *
 __add_event(struct list_head *list, int *idx,
 	    struct perf_event_attr *attr,
 	    bool init_attr,
-	    const char *name, const char *metric_id,
-	    struct perf_pmus *pmus, struct perf_pmu *pmu,
+	    const char *name, const char *metric_id, struct perf_pmu *pmu,
 	    struct list_head *config_terms, struct evsel *first_wildcard_match,
 	    struct perf_cpu_map *user_cpus, u64 alternate_hw_config)
 {
@@ -226,7 +224,7 @@ __add_event(struct list_head *list, int *idx,
 	 * warnings won't be generated.
 	 */
 	if (!pmu)
-		pmu = perf_pmus__find_by_attr(pmus, attr);
+		pmu = perf_pmus__find_by_attr(attr);
 
 	if (pmu) {
 		is_pmu_core = pmu->is_core;
@@ -300,21 +298,19 @@ struct evsel *parse_events__add_event(int idx, struct perf_event_attr *attr,
 				      const char *name, const char *metric_id,
 				      struct perf_pmu *pmu)
 {
-	struct perf_pmus *pmus = pmu && pmu->pmus ? pmu->pmus : host_pmus();
-
 	return __add_event(/*list=*/NULL, &idx, attr, /*init_attr=*/false, name,
-			   metric_id, pmus, pmu, /*config_terms=*/NULL,
+			   metric_id, pmu, /*config_terms=*/NULL,
 			   /*first_wildcard_match=*/NULL, /*cpu_list=*/NULL,
 			   /*alternate_hw_config=*/PERF_COUNT_HW_MAX);
 }
 
-static int add_event(struct list_head *list, struct parse_events_state *parse_state,
+static int add_event(struct list_head *list, int *idx,
 		     struct perf_event_attr *attr, const char *name,
 		     const char *metric_id, struct list_head *config_terms,
 		     u64 alternate_hw_config)
 {
-	return __add_event(list, &parse_state->idx, attr, /*init_attr*/true, name, metric_id,
-			   parse_state->pmus, /*pmu=*/NULL, config_terms,
+	return __add_event(list, idx, attr, /*init_attr*/true, name, metric_id,
+			   /*pmu=*/NULL, config_terms,
 			   /*first_wildcard_match=*/NULL, /*cpu_list=*/NULL,
 			   alternate_hw_config) ? 0 : -ENOMEM;
 }
@@ -419,7 +415,7 @@ int parse_events__decode_legacy_cache(const char *name, int extended_pmu_type, _
 		cache_result = PERF_COUNT_HW_CACHE_RESULT_ACCESS;
 
 	*config = cache_type | (cache_op << 8) | (cache_result << 16);
-	if (perf_pmus__host_supports_extended_type())
+	if (perf_pmus__supports_extended_type())
 		*config |= (__u64)extended_pmu_type << PERF_PMU_TYPE_SHIFT;
 	return 0;
 }
@@ -576,10 +572,8 @@ static int add_tracepoint_multi_sys(struct parse_events_state *parse_state,
 		ret = tp_pmu__for_each_tp_sys(&args, add_tracepoint_multi_sys_cb);
 	}
 	if (args.found == 0) {
-		if (!ret)
-			ret = -ENOENT;
-		tracepoint_error(err, ret, sys_glob, evt_glob, loc->first_column);
-		return ret;
+		tracepoint_error(err, ENOENT, sys_glob, evt_glob, loc->first_column);
+		return -ENOENT;
 	}
 	return ret;
 }
@@ -589,34 +583,18 @@ size_t default_breakpoint_len(void)
 #if defined(__i386__)
 	static int len;
 
-	if (len == 0)
-		len = perf_env__kernel_is_64_bit(host_env()) ? sizeof(u64) : sizeof(long);
+	if (len == 0) {
+		struct perf_env env = {};
+
+		perf_env__init(&env);
+		len = perf_env__kernel_is_64_bit(&env) ? sizeof(u64) : sizeof(long);
+		perf_env__exit(&env);
+	}
 	return len;
 #elif defined(__aarch64__)
 	return 4;
 #else
 	return sizeof(long);
-#endif
-}
-
-/*
- * Default length for data breakpoints when the user did not specify one.
- *
- * Most architectures treat the length as a byte range that is compared
- * against the address of the access, so 4 bytes is a reasonable default
- * that matches most accesses.  RISC-V debug triggers (Sdtrig mcontrol6)
- * encode the width of the access in the trigger instead, and a trigger
- * only fires when the access has exactly that width.  This holds for
- * both RV32 and RV64.  With a fixed default, an access of a different
- * width silently never matches, so pass 0 on RISC-V, which the kernel
- * translates to "match any size".
- */
-size_t default_data_breakpoint_len(void)
-{
-#if defined(__riscv)
-	return 0;
-#else
-	return HW_BREAKPOINT_LEN_4;
 #endif
 }
 
@@ -680,7 +658,7 @@ int parse_events_add_breakpoint(struct parse_events_state *parse_state,
 		if (attr.bp_type == HW_BREAKPOINT_X)
 			len = default_breakpoint_len();
 		else
-			len = default_data_breakpoint_len();
+			len = HW_BREAKPOINT_LEN_4;
 	}
 
 	attr.bp_len = len;
@@ -698,7 +676,7 @@ int parse_events_add_breakpoint(struct parse_events_state *parse_state,
 
 	name = get_config_name(head_config);
 
-	return add_event(list, parse_state, &attr, name, /*mertic_id=*/NULL,
+	return add_event(list, &parse_state->idx, &attr, name, /*mertic_id=*/NULL,
 			&config_terms, /*alternate_hw_config=*/PERF_COUNT_HW_MAX);
 }
 
@@ -953,7 +931,7 @@ do {											\
 			break;
 		}
 		assert(term->type_val == PARSE_EVENTS__TERM_TYPE_STR);
-		if (perf_pmus__find(parse_state->pmus, term->val.str) != NULL)
+		if (perf_pmus__find(term->val.str) != NULL)
 			break;
 
 		map = perf_cpu_map__new(term->val.str);
@@ -1008,16 +986,16 @@ do {											\
 }
 
 static bool check_pmu_is_core(__u32 type, const struct parse_events_term *term,
-			      struct parse_events_state *parse_state)
+			      struct parse_events_error *err)
 {
 	struct perf_pmu *pmu = NULL;
 
 	/* Avoid loading all PMUs with perf_pmus__find_by_type, just scan the core ones. */
-	while ((pmu = perf_pmus__scan_core(parse_state->pmus, pmu)) != NULL) {
+	while ((pmu = perf_pmus__scan_core(pmu)) != NULL) {
 		if (pmu->type == type)
 			return true;
 	}
-	parse_events_error__handle(parse_state->error, term->err_val,
+	parse_events_error__handle(err, term->err_val,
 				strdup("needs a core PMU"),
 				NULL);
 	return false;
@@ -1036,10 +1014,10 @@ static int config_term_pmu(struct perf_event_attr *attr,
 						   NULL);
 			return -EINVAL;
 		}
-		if (!check_pmu_is_core(attr->type, term, parse_state))
+		if (!check_pmu_is_core(attr->type, term, parse_state->error))
 			return -EINVAL;
 		attr->config = term->val.num;
-		if (perf_pmus__supports_extended_type(parse_state->pmus))
+		if (perf_pmus__supports_extended_type())
 			attr->config |= (__u64)attr->type << PERF_PMU_TYPE_SHIFT;
 		attr->type = PERF_TYPE_HARDWARE;
 		return 0;
@@ -1061,10 +1039,10 @@ static int config_term_pmu(struct perf_event_attr *attr,
 						   NULL);
 			return -EINVAL;
 		}
-		if (!check_pmu_is_core(attr->type, term, parse_state))
+		if (!check_pmu_is_core(attr->type, term, parse_state->error))
 			return -EINVAL;
 		attr->config = term->val.num;
-		if (perf_pmus__supports_extended_type(parse_state->pmus))
+		if (perf_pmus__supports_extended_type())
 			attr->config |= (__u64)attr->type << PERF_PMU_TYPE_SHIFT;
 		attr->type = PERF_TYPE_HW_CACHE;
 		return 0;
@@ -1439,7 +1417,7 @@ static int __parse_events_add_numeric(struct parse_events_state *parse_state,
 	attr.type = type;
 	attr.config = config;
 	if (extended_type && (type == PERF_TYPE_HARDWARE || type == PERF_TYPE_HW_CACHE)) {
-		assert(perf_pmus__supports_extended_type(parse_state->pmus));
+		assert(perf_pmus__supports_extended_type());
 		attr.config |= (u64)extended_type << PERF_PMU_TYPE_SHIFT;
 	}
 
@@ -1453,11 +1431,10 @@ static int __parse_events_add_numeric(struct parse_events_state *parse_state,
 
 	name = get_config_name(head_config);
 	metric_id = get_config_metric_id(head_config);
-	cpus = get_config_cpu(head_config, parse_state);
+	cpus = get_config_cpu(head_config, parse_state->fake_pmu);
 	ret = __add_event(list, &parse_state->idx, &attr, /*init_attr*/true, name,
-			metric_id, parse_state->pmus, pmu, &config_terms,
-			first_wildcard_match, cpus,
-			/*alternate_hw_config=*/PERF_COUNT_HW_MAX) ? 0 : -ENOMEM;
+			metric_id, pmu, &config_terms, first_wildcard_match,
+			cpus, /*alternate_hw_config=*/PERF_COUNT_HW_MAX) ? 0 : -ENOMEM;
 	perf_cpu_map__put(cpus);
 	free_config_terms(&config_terms);
 	return ret;
@@ -1473,9 +1450,9 @@ int parse_events_add_numeric(struct parse_events_state *parse_state,
 	bool found_supported = false;
 
 	/* Wildcards on numeric values are only supported by core PMUs. */
-	if (wildcard && perf_pmus__supports_extended_type(parse_state->pmus)) {
+	if (wildcard && perf_pmus__supports_extended_type()) {
 		struct evsel *first_wildcard_match = NULL;
-		while ((pmu = perf_pmus__scan_core(parse_state->pmus, pmu)) != NULL) {
+		while ((pmu = perf_pmus__scan_core(pmu)) != NULL) {
 			int ret;
 
 			found_supported = true;
@@ -1495,8 +1472,7 @@ int parse_events_add_numeric(struct parse_events_state *parse_state,
 		if (found_supported)
 			return 0;
 	}
-	return __parse_events_add_numeric(parse_state, list,
-					perf_pmus__find_by_type(parse_state->pmus, type),
+	return __parse_events_add_numeric(parse_state, list, perf_pmus__find_by_type(type),
 					type, /*extended_type=*/0, config, head_config,
 					/*first_wildcard_match=*/NULL);
 }
@@ -1553,7 +1529,7 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 	if (!const_parsed_terms || list_empty(&const_parsed_terms->terms)) {
 		evsel = __add_event(list, &parse_state->idx, &attr,
 				    /*init_attr=*/true, /*name=*/NULL,
-				    /*metric_id=*/NULL, parse_state->pmus, pmu,
+				    /*metric_id=*/NULL, pmu,
 				    /*config_terms=*/NULL, first_wildcard_match,
 				    /*cpu_list=*/NULL, alternate_hw_config);
 		return evsel ? 0 : -ENOMEM;
@@ -1563,10 +1539,8 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 	if (const_parsed_terms) {
 		int ret = parse_events_terms__copy(const_parsed_terms, &parsed_terms);
 
-		if (ret) {
-			parse_events_terms__exit(&parsed_terms);
+		if (ret)
 			return ret;
-		}
 	}
 	fix_raw(&parsed_terms, pmu);
 
@@ -1619,10 +1593,10 @@ static int parse_events_add_pmu(struct parse_events_state *parse_state,
 		return -EINVAL;
 	}
 
-	term_cpu = get_config_cpu(&parsed_terms, parse_state);
+	term_cpu = get_config_cpu(&parsed_terms, parse_state->fake_pmu);
 	evsel = __add_event(list, &parse_state->idx, &attr, /*init_attr=*/true,
 			    get_config_name(&parsed_terms),
-			    get_config_metric_id(&parsed_terms), parse_state->pmus, pmu,
+			    get_config_metric_id(&parsed_terms), pmu,
 			    &config_terms, first_wildcard_match, term_cpu, alternate_hw_config);
 	perf_cpu_map__put(term_cpu);
 	if (!evsel) {
@@ -1668,10 +1642,8 @@ int parse_events_multi_pmu_add(struct parse_events_state *parse_state,
 	if (const_parsed_terms) {
 		int ret = parse_events_terms__copy(const_parsed_terms, &parsed_terms);
 
-		if (ret) {
-			parse_events_terms__exit(&parsed_terms);
+		if (ret)
 			return ret;
-		}
 	}
 
 	config = strdup(event_name);
@@ -1694,8 +1666,7 @@ int parse_events_multi_pmu_add(struct parse_events_state *parse_state,
 
 	INIT_LIST_HEAD(list);
 
-	while ((pmu = perf_pmus__scan_for_event(parse_state->pmus,
-						pmu, event_name)) != NULL) {
+	while ((pmu = perf_pmus__scan_for_event(pmu, event_name)) != NULL) {
 
 		if (parse_events__filter_pmu(parse_state, pmu))
 			continue;
@@ -1759,7 +1730,7 @@ int parse_events_multi_pmu_add_or_add_pmu(struct parse_events_state *parse_state
 	INIT_LIST_HEAD(*listp);
 
 	/* Attempt to add to list assuming event_or_pmu is a PMU name. */
-	pmu = perf_pmus__find(parse_state->pmus, event_or_pmu);
+	pmu = perf_pmus__find(event_or_pmu);
 	if (pmu && !parse_events_add_pmu(parse_state, *listp, pmu, const_parsed_terms,
 					 first_wildcard_match))
 		return 0;
@@ -1773,8 +1744,7 @@ int parse_events_multi_pmu_add_or_add_pmu(struct parse_events_state *parse_state
 
 	pmu = NULL;
 	/* Failed to add, try wildcard expansion of event_or_pmu as a PMU name. */
-	while ((pmu = perf_pmus__scan_matching_wildcard(parse_state->pmus,
-							pmu, event_or_pmu)) != NULL) {
+	while ((pmu = perf_pmus__scan_matching_wildcard(pmu, event_or_pmu)) != NULL) {
 
 		if (parse_events__filter_pmu(parse_state, pmu))
 			continue;
@@ -1999,7 +1969,6 @@ int parse_events_terms(struct parse_events_terms *terms, const char *str)
 {
 	struct parse_events_state parse_state = {
 		.terms  = NULL,
-		.pmus   = host_pmus(),
 		.stoken = PE_START_TERMS,
 	};
 	int ret;
@@ -2012,33 +1981,13 @@ int parse_events_terms(struct parse_events_terms *terms, const char *str)
 	return ret;
 }
 
-static struct perf_pmu *evsel__find_pmu_in(struct evsel *evsel,
-					   struct perf_pmus *pmus)
-{
-	if (!evsel->pmu)
-		evsel->pmu = perf_pmus__find_by_attr(pmus, &evsel->core.attr);
-	return evsel->pmu;
-}
-
-static bool evsel__is_aux_event_in(struct evsel *evsel, struct perf_pmus *pmus)
-{
-	struct perf_pmu *pmu;
-
-	if (evsel->needs_auxtrace_mmap)
-		return true;
-
-	pmu = evsel__find_pmu_in(evsel, pmus);
-	return pmu && pmu->auxtrace;
-}
-
 static int evsel__compute_group_pmu_name(struct evsel *evsel,
-					  const struct list_head *head,
-					  struct perf_pmus *pmus)
+					  const struct list_head *head)
 {
 	struct evsel *leader = evsel__leader(evsel);
 	struct evsel *pos;
 	const char *group_pmu_name;
-	struct perf_pmu *pmu = evsel__find_pmu_in(evsel, pmus);
+	struct perf_pmu *pmu = evsel__find_pmu(evsel);
 
 	if (!pmu) {
 		/*
@@ -2046,7 +1995,7 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 		 * is a core PMU, but in heterogeneous systems this is
 		 * unknown. For now pick the first core PMU.
 		 */
-		pmu = perf_pmus__scan_core(pmus, NULL);
+		pmu = perf_pmus__scan_core(NULL);
 	}
 	if (!pmu) {
 		pr_debug("No PMU found for '%s'\n", evsel__name(evsel));
@@ -2061,12 +2010,12 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 	 * Aux event leaders, like intel_pt, expect a group with events from
 	 * other PMUs, so substitute the AUX event's PMU in this case.
 	 */
-	if (perf_pmu__is_software(pmu) || evsel__is_aux_event_in(leader, pmus)) {
-		struct perf_pmu *leader_pmu = evsel__find_pmu_in(leader, pmus);
+	if (perf_pmu__is_software(pmu) || evsel__is_aux_event(leader)) {
+		struct perf_pmu *leader_pmu = evsel__find_pmu(leader);
 
 		if (!leader_pmu) {
 			/* As with determining pmu above. */
-			leader_pmu = perf_pmus__scan_core(pmus, NULL);
+			leader_pmu = perf_pmus__scan_core(NULL);
 		}
 		/*
 		 * Starting with the leader, find the first event with a named
@@ -2082,10 +2031,10 @@ static int evsel__compute_group_pmu_name(struct evsel *evsel,
 
 				if (pos == leader || evsel__leader(pos) != leader)
 					continue;
-				pos_pmu = evsel__find_pmu_in(pos, pmus);
+				pos_pmu = evsel__find_pmu(pos);
 				if (!pos_pmu) {
 					/* As with determining pmu above. */
-					pos_pmu = perf_pmus__scan_core(pmus, NULL);
+					pos_pmu = perf_pmus__scan_core(NULL);
 				}
 				if (pos_pmu && !perf_pmu__is_software(pos_pmu)) {
 					group_pmu_name = pos_pmu->name;
@@ -2175,8 +2124,7 @@ int __weak arch_evlist__add_required_events(struct list_head *list __always_unus
 	return 0;
 }
 
-static int parse_events__sort_events_and_fix_groups(struct list_head *list,
-						    struct perf_pmus *pmus)
+static int parse_events__sort_events_and_fix_groups(struct list_head *list)
 {
 	int idx = 0, force_grouped_idx = -1;
 	struct evsel *pos, *cur_leader = NULL;
@@ -2199,7 +2147,7 @@ static int parse_events__sort_events_and_fix_groups(struct list_head *list,
 	list_for_each_entry(pos, list, core.node) {
 		const struct evsel *pos_leader = evsel__leader(pos);
 
-		ret = evsel__compute_group_pmu_name(pos, list, pmus);
+		ret = evsel__compute_group_pmu_name(pos, list);
 		if (ret)
 			return ret;
 
@@ -2353,7 +2301,6 @@ int __parse_events(struct evlist *evlist, const char *str,
 		.list			= LIST_HEAD_INIT(parse_state.list),
 		.idx			= evlist__nr_entries(evlist),
 		.error			= err,
-		.pmus			= evlist__pmus(evlist),
 		.stoken			= PE_START_EVENTS,
 		.fake_pmu		= fake_pmu,
 		.fake_tp		= fake_tp,
@@ -2370,7 +2317,7 @@ int __parse_events(struct evlist *evlist, const char *str,
 		return -1;
 	}
 
-	ret2 = parse_events__sort_events_and_fix_groups(&parse_state.list, parse_state.pmus);
+	ret2 = parse_events__sort_events_and_fix_groups(&parse_state.list);
 	if (ret2 < 0 && !ret)
 		ret = ret2;
 

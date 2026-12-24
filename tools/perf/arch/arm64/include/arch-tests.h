@@ -4,6 +4,7 @@
 
 struct test_suite;
 
+int test__cpuid_match(struct test_suite *test, int subtest);
 extern struct test_suite *arch_tests[];
 
 #endif

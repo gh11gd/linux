@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 #include "block-range.h"
 #include "annotate.h"
-#include "symbol.h"
 #include <assert.h>
 #include <stdlib.h>
 
@@ -166,7 +165,6 @@ do_whole:
 			return iter;
 
 		*head = (struct block_range){
-			.sym		= entry->sym,
 			.start		= entry->start,
 			.end		= start - 1,
 			.is_target	= entry->is_target,
@@ -205,7 +203,6 @@ do_tail:
 				return iter;
 
 			*tail = (struct block_range){
-				.sym		= entry->sym,
 				.start		= end + 1,
 				.end		= entry->end,
 				.is_target	= 0,
@@ -324,32 +321,12 @@ double block_range__coverage(struct block_range *br)
 	}
 
 	sym = br->sym;
-	if (!sym || !symbol__annotated(sym))
+	if (!sym)
 		return -1;
 
-	branch = NULL;
-	{
-		struct annotation *notes = symbol__annotation(sym);
-
-		if (notes)
-			branch = notes->branch;
-	}
+	branch = symbol__annotation(sym)->branch;
 	if (!branch)
 		return -1;
 
 	return (double)br->coverage / branch->max_coverage;
-}
-
-void block_ranges__exit(void)
-{
-	struct rb_node *rb = rb_first(&block_ranges.root);
-
-	while (rb) {
-		struct block_range *entry = rb_entry(rb, struct block_range, node);
-
-		rb = rb_next(rb);
-		rb_erase(&entry->node, &block_ranges.root);
-		free(entry);
-	}
-	block_ranges.blocks = 0;
 }

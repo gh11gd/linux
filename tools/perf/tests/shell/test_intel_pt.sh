@@ -384,15 +384,13 @@ test_virtual_lbr()
 	# shellcheck source=lib/setup_python.sh
 	. "${shelldir}"/lib/setup_python.sh
 
-	if ! "$PYTHON" -c 'import perf; perf.session' > /dev/null 2>&1; then
-		echo "SKIP: Python perf module with session support not found"
+	if ! "$PYTHON" -c 'import perf' > /dev/null 2>&1; then
+		echo "SKIP: Python perf module not found"
 		return 2
 	fi
 
-	# The default data ring follows perf_event_mlock_kb and can be too
-	# small for the AUX samples; pin 4 data and 64 AUX pages, which fit
-	# in the default allowance.
-	perf_record_no_bpf -m 4,64 -o "${tmpfile}" --aux-sample \
+	# Check if virtual lbr is working
+	perf_record_no_bpf -o "${tmpfile}" --aux-sample \
 		-e '{intel_pt//,cycles}:u' perf test -w brstack || return 1
 	perf inject --itrace=L -i "${tmpfile}" -o "${perfdatafile}" || return 1
 	output=$("$PYTHON" "${shelldir}/lib/perf_brstack_max.py" -i "${perfdatafile}") || return 1

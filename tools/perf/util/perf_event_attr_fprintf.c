@@ -298,10 +298,9 @@ do {									\
 #define PRINT_ATTRf_bf(_f, _p)	PRINT_ATTRn_bf(#_f, _f, _p, false)
 
 int perf_event_attr__fprintf(FILE *fp, struct perf_event_attr *attr,
-			     attr__fprintf_f attr__fprintf, void *priv,
-			     struct perf_pmus *pmus)
+			     attr__fprintf_f attr__fprintf, void *priv)
 {
-	struct perf_pmu *pmu = perf_pmus__find_by_type(pmus, attr->type);
+	struct perf_pmu *pmu = perf_pmus__find_by_type(attr->type);
 	/*
 	 * size == 0 means ABI0 — the producer didn't set attr.size.
 	 * perf_event__fprintf_attr() may pass the raw mmap'd event
@@ -329,7 +328,7 @@ int perf_event_attr__fprintf(FILE *fp, struct perf_event_attr *attr,
 		u32 extended_type = attr->config >> PERF_PMU_TYPE_SHIFT;
 
 		if (extended_type)
-			pmu = perf_pmus__find_by_type(pmus, extended_type);
+			pmu = perf_pmus__find_by_type(extended_type);
 	}
 
 	PRINT_ATTRn("type", type, p_type_id, true);

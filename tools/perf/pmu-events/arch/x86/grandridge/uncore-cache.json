@@ -5,6 +5,7 @@
         "EventCode": "0x01",
         "EventName": "UNC_CHACMS_CLOCKTICKS",
         "PerPkg": "1",
+        "PortMask": "0x000",
         "Unit": "CHACMS"
     },
     {
@@ -14,6 +15,7 @@
         "EventName": "UNC_CHACMS_RING_SRC_THRTL",
         "Experimental": "1",
         "PerPkg": "1",
+        "PortMask": "0x000",
         "Unit": "CHACMS"
     },
     {
@@ -31,6 +33,7 @@
         "EventCode": "0x59",
         "EventName": "UNC_CHA_DISTRESS_ASSERTED.DPT_ANY",
         "PerPkg": "1",
+        "PortMask": "0x000",
         "UMask": "0x3",
         "Unit": "CHA"
     },

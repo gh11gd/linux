@@ -126,8 +126,7 @@ struct hwmon_pmu_event_value {
 
 bool perf_pmu__is_hwmon(const struct perf_pmu *pmu)
 {
-	return pmu && !pmu->from_env &&
-		pmu->type >= PERF_PMU_TYPE_HWMON_START &&
+	return pmu && pmu->type >= PERF_PMU_TYPE_HWMON_START &&
 		pmu->type <= PERF_PMU_TYPE_HWMON_END;
 }
 
@@ -243,7 +242,7 @@ static int hwmon_pmu__read_events(struct hwmon_pmu *pmu)
 	struct io_dirent64 *ent;
 	struct io_dir dir;
 
-	if (pmu->pmu.sysfs_events_loaded)
+	if (pmu->pmu.sysfs_aliases_loaded)
 		return 0;
 
 	/* Use openat so that the directory contents are refreshed. */
@@ -340,7 +339,7 @@ static int hwmon_pmu__read_events(struct hwmon_pmu *pmu)
 			free(value);
 		}
 	}
-	pmu->pmu.sysfs_events_loaded = true;
+	pmu->pmu.sysfs_aliases_loaded = true;
 
 err_out:
 	close(dir.dirfd);
@@ -366,7 +365,7 @@ struct perf_pmu *hwmon_pmu__new(struct list_head *pmus, const char *hwmon_dir,
 	if (!hwm)
 		return NULL;
 
-	if (perf_pmu__init(&hwm->pmu, type, buf, /*from_env=*/false) != 0) {
+	if (perf_pmu__init(&hwm->pmu, type, buf) != 0) {
 		perf_pmu__delete(&hwm->pmu);
 		return NULL;
 	}
@@ -764,18 +763,12 @@ int evsel__hwmon_pmu_open(struct evsel *evsel,
 			  struct perf_thread_map *threads,
 			  int start_cpu_map_idx, int end_cpu_map_idx)
 {
-	struct hwmon_pmu *hwm;
+	struct hwmon_pmu *hwm = container_of(evsel->pmu, struct hwmon_pmu, pmu);
 	union hwmon_pmu_event_key key = {
 		.type_and_num = evsel->core.attr.config,
 	};
 	int idx = 0, thread = 0, nthreads, err = 0;
-	int dir;
-
-	if (!evsel->pmu || evsel->pmu->from_env)
-		return -EINVAL;
-
-	hwm = container_of(evsel->pmu, struct hwmon_pmu, pmu);
-	dir = open(hwm->hwmon_dir, O_CLOEXEC | O_DIRECTORY | O_RDONLY);
+	int dir = open(hwm->hwmon_dir, O_CLOEXEC | O_DIRECTORY | O_RDONLY);
 
 	if (dir < 0)
 		return -errno;
@@ -821,10 +814,6 @@ int evsel__hwmon_pmu_read(struct evsel *evsel, int cpu_map_idx, int thread)
 	int fd;
 	ssize_t len;
 	struct perf_counts_values *count, *old_count = NULL;
-
-	/* PMUs reconstructed from a perf.data file can't be read. */
-	if (!evsel->pmu || evsel->pmu->from_env)
-		return -EINVAL;
 
 	if (evsel->prev_raw_counts)
 		old_count = perf_counts(evsel->prev_raw_counts, cpu_map_idx, thread);

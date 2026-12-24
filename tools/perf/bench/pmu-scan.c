@@ -42,12 +42,11 @@ static struct pmu_scan_result *results;
 
 static int save_result(void)
 {
-	struct perf_pmus *pmus = host_pmus();
 	struct perf_pmu *pmu = NULL;
 	struct list_head *list;
 	struct pmu_scan_result *r;
 
-	while ((pmu = perf_pmus__scan(pmus, pmu)) != NULL) {
+	while ((pmu = perf_pmus__scan(pmu)) != NULL) {
 		r = realloc(results, (nr_pmus + 1) * sizeof(*r));
 		if (r == NULL)
 			return -ENOMEM;
@@ -70,13 +69,12 @@ static int save_result(void)
 		nr_pmus++;
 	}
 
-	perf_pmus__clear(pmus);
+	perf_pmus__destroy();
 	return 0;
 }
 
 static int check_result(bool core_only)
 {
-	struct perf_pmus *pmus = host_pmus();
 	struct pmu_scan_result *r;
 	struct perf_pmu *pmu;
 	struct list_head *list;
@@ -87,7 +85,7 @@ static int check_result(bool core_only)
 		if (core_only && !r->is_core)
 			continue;
 
-		pmu = perf_pmus__find(pmus, r->name);
+		pmu = perf_pmus__find(r->name);
 		if (pmu == NULL) {
 			pr_err("Cannot find PMU %s\n", r->name);
 			return -1;
@@ -130,7 +128,6 @@ static void delete_result(void)
 
 static int run_pmu_scan(void)
 {
-	struct perf_pmus *pmus = host_pmus();
 	struct stats stats;
 	struct timeval start, end, diff;
 	double time_average, time_stddev;
@@ -152,16 +149,16 @@ static int run_pmu_scan(void)
 		for (unsigned int i = 0; i < iterations; i++) {
 			gettimeofday(&start, NULL);
 			if (core_only)
-				perf_pmus__scan_core(pmus, NULL);
+				perf_pmus__scan_core(NULL);
 			else
-				perf_pmus__scan(pmus, NULL);
+				perf_pmus__scan(NULL);
 			gettimeofday(&end, NULL);
 			timersub(&end, &start, &diff);
 			runtime_us = diff.tv_sec * USEC_PER_SEC + diff.tv_usec;
 			update_stats(&stats, runtime_us);
 
 			ret = check_result(core_only);
-			perf_pmus__clear(pmus);
+			perf_pmus__destroy();
 			if (ret < 0)
 				break;
 		}

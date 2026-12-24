@@ -147,11 +147,6 @@ include::itrace.txt[]
 --demangle-kernel::
 	Demangle kernel symbol names to human readable form (for C++ kernels).
 
---lazy-load-symbols::
-	Read and demangle userspace ELF symbol names only when perf needs
-	them. Use --no-lazy-load-symbols to read every symbol name eagerly.
-	Can also be configured via core.lazy-load-symbols in perfconfig.
-
 --percent-type::
 	Set annotation percent type from following choices:
 	  global-period, local-period, global-hits, local-hits
@@ -174,7 +169,7 @@ include::itrace.txt[]
 	all data types it finds.
 
 --type-stat::
-	Show stats for the data type annotation (with --data-type).
+	Show stats for the data type annotation.
 
 --skip-empty::
 	Do not display empty (or dummy) events.

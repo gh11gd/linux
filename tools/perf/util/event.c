@@ -447,7 +447,6 @@ int perf_event__exit_del_thread(const struct perf_tool *tool __maybe_unused,
 		    event->fork.ppid, event->fork.ptid);
 
 	if (thread) {
-		thread__set_exited(thread, /*exited=*/true);
 		machine__remove_thread(machine, thread);
 		thread__put(thread);
 	}
@@ -707,6 +706,9 @@ struct map *thread__find_map(struct thread *thread, u8 cpumode, u64 addr,
 	al->cpumode = cpumode;
 	al->filtered = 0;
 
+	if (machine == NULL)
+		return NULL;
+
 	if (cpumode == PERF_RECORD_MISC_KERNEL && perf_host) {
 		al->level = 'k';
 		maps = machine__kernel_maps(machine);
@@ -840,8 +842,7 @@ int machine__resolve(struct machine *machine, struct addr_location *al,
 		 * (int16_t): without this, e.g. 65536 truncates to 0 and silently
 		 * returns CPU 0's topology.  Can go once perf_cpu.cpu is widened.
 		 */
-		if (env && al->cpu < atomic_load_explicit(&env->nr_cpus_avail,
-							  memory_order_acquire)) {
+		if (env && al->cpu < env->nr_cpus_avail) {
 			struct cpu_topology_map *topo;
 
 			topo = perf_env__get_cpu_topology(env, (struct perf_cpu){ al->cpu });

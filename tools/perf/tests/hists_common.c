@@ -146,10 +146,7 @@ struct machine *setup_fake_machine(struct machines *machines)
 				goto out;
 			}
 
-			if (symbols__insert(dso__symbols(dso), sym)) {
-				dso__put(dso);
-				goto out;
-			}
+			symbols__insert(dso__symbols(dso), sym);
 		}
 
 		dso__put(dso);

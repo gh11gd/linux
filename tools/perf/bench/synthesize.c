@@ -10,10 +10,8 @@
 #include <stdio.h>
 #include "bench.h"
 #include "../util/debug.h"
-#include "../util/env.h"
 #include "../util/session.h"
 #include "../util/stat.h"
-#include "../util/symbol.h"
 #include "../util/synthetic-events.h"
 #include "../util/target.h"
 #include "../util/thread_map.h"
@@ -42,8 +40,6 @@ static const struct option options[] = {
 		"Number of iterations used to compute single-threaded average"),
 	OPT_UINTEGER('I', "multi-iterations", &multi_iterations,
 		"Number of iterations used to compute multi-threaded average"),
-	OPT_BOOLEAN(0, "procmap-query", &synthesize_procmap_query,
-		    "Use PROCMAP_QUERY, if supported, rather than /proc/pid/maps text"),
 	OPT_END()
 };
 
@@ -119,12 +115,16 @@ static int run_single_threaded(void)
 		.pid = "self",
 	};
 	struct perf_thread_map *threads;
+	struct perf_env host_env;
 	int err;
 
 	perf_set_singlethreaded();
-	session = perf_session__new(/*data=*/NULL, /*tool=*/NULL);
+	perf_env__init(&host_env);
+	session = __perf_session__new(/*data=*/NULL, /*tool=*/NULL,
+				      /*trace_event_repipe=*/false, &host_env);
 	if (IS_ERR(session)) {
 		pr_err("Session creation failed.\n");
+		perf_env__exit(&host_env);
 		return PTR_ERR(session);
 	}
 	threads = thread_map__new_by_pid(getpid());
@@ -149,11 +149,12 @@ err_out:
 		perf_thread_map__put(threads);
 
 	perf_session__delete(session);
+	perf_env__exit(&host_env);
 	return err;
 }
 
 static int do_run_multi_threaded(struct target *target,
-				 unsigned int nr_threads_synthesize)
+				unsigned int nr_threads_synthesize)
 {
 	struct timeval start, end, diff;
 	u64 runtime_us;
@@ -162,13 +163,18 @@ static int do_run_multi_threaded(struct target *target,
 	int err = 0;
 	struct stats time_stats, event_stats;
 	struct perf_session *session;
+	struct perf_env host_env;
 
+	perf_env__init(&host_env);
 	init_stats(&time_stats);
 	init_stats(&event_stats);
 	for (i = 0; i < multi_iterations; i++) {
-		session = perf_session__new(/*data=*/NULL, /*tool=*/NULL);
-		if (IS_ERR(session))
-			return PTR_ERR(session);
+		session = __perf_session__new(/*data=*/NULL, /*tool=*/NULL,
+					      /*trace_event_repipe=*/false, &host_env);
+		if (IS_ERR(session)) {
+			err = PTR_ERR(session);
+			goto err_out;
+		}
 		atomic_set(&event_count, 0);
 		gettimeofday(&start, NULL);
 		err = __machine__synthesize_threads(&session->machines.host,
@@ -179,7 +185,7 @@ static int do_run_multi_threaded(struct target *target,
 						nr_threads_synthesize);
 		if (err) {
 			perf_session__delete(session);
-			return err;
+			goto err_out;
 		}
 
 		gettimeofday(&end, NULL);
@@ -202,7 +208,9 @@ static int do_run_multi_threaded(struct target *target,
 
 	printf("    Average time per event %.3f usec\n",
 		time_average / event_average);
-	return 0;
+err_out:
+	perf_env__exit(&host_env);
+	return err;
 }
 
 static int run_multi_threaded(void)
@@ -256,25 +264,11 @@ int bench_synthesize(int argc, const char **argv)
 	if (!run_st && !run_mt)
 		run_st = true;
 
-	/*
-	 * Initialize libelf, otherwise reading build IDs fails and the DSO
-	 * build ID cache is never populated.
-	 */
-	err = symbol__init(host_env());
-	if (err < 0)
-		return err;
-
-	printf("Reading mmaps using %s\n",
-	       synthesize_procmap_query && perf_event__procmap_query_supported()
-			? "the PROCMAP_QUERY ioctl"
-			: "/proc/pid/maps text");
-
 	if (run_st)
 		err = run_single_threaded();
 
 	if (!err && run_mt)
 		err = run_multi_threaded();
 
-	symbol__exit();
 	return err;
 }

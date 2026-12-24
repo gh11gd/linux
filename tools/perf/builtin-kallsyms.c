@@ -19,10 +19,17 @@
 
 static int __cmd_kallsyms(int argc, const char **argv)
 {
-	int i, err = 0;
+	int i, err;
+	struct perf_env host_env;
 	struct machine *machine = NULL;
 
-	machine = machine__new_kallsyms();
+
+	perf_env__init(&host_env);
+	err = perf_env__set_cmdline(&host_env, argc, argv);
+	if (err)
+		goto out;
+
+	machine = machine__new_kallsyms(&host_env);
 	if (machine == NULL) {
 		pr_err("Couldn't read /proc/kallsyms\n");
 		err = -1;
@@ -47,6 +54,7 @@ static int __cmd_kallsyms(int argc, const char **argv)
 	}
 out:
 	machine__delete(machine);
+	perf_env__exit(&host_env);
 	return err;
 }
 
