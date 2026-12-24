@@ -38,17 +38,15 @@ struct kobj_attribute common_display_langcode =
 
 int hp_get_integer_from_buffer(u8 **buffer, u32 *buffer_size, u32 *integer)
 {
-	u8 *aligned = PTR_ALIGN(*buffer, sizeof(*integer));
-	size_t pad = aligned - *buffer;
-	u32 *ptr = (u32 *)aligned;
+	int *ptr = PTR_ALIGN((int *)*buffer, sizeof(int));
 
 	/* Ensure there is enough space remaining to read the integer */
-	if (*buffer_size < pad + sizeof(*integer))
+	if (*buffer_size < sizeof(int))
 		return -EINVAL;
 
 	*integer = *(ptr++);
 	*buffer = (u8 *)ptr;
-	*buffer_size -= pad + sizeof(*integer);
+	*buffer_size -= sizeof(int);
 
 	return 0;
 }
@@ -164,11 +162,11 @@ int hp_enforce_single_line_input(char *buf, size_t count)
 {
 	char *p;
 
-	p = strnchrnul(buf, count, '\n');
+	p = memchr(buf, '\n', count);
 
 	if (p == buf + count - 1)
 		*p = '\0'; /* strip trailing newline */
-	else if (p < buf + count - 1)
+	else if (p)
 		return -EINVAL;  /* enforce single line input */
 
 	return 0;

@@ -8,7 +8,6 @@
 #ifndef _HP_BIOSCFG_H_
 #define _HP_BIOSCFG_H_
 
-#include <linux/cleanup.h>
 #include <linux/wmi.h>
 #include <linux/types.h>
 #include <linux/string.h>
@@ -323,36 +322,30 @@ enum hp_wmi_data_elements {
 					struct kobj_attribute *attr,	\
 					const char *buf, size_t count)	\
 	{								\
-		char *attr_value __free(kfree) = kstrdup(buf, GFP_KERNEL); \
-		int i, ret;						\
+		char *attr_value = NULL;				\
+		int i;							\
+		int ret = -EIO;						\
 									\
+		attr_value = kstrdup(buf, GFP_KERNEL);			\
 		if (!attr_value)					\
 			return -ENOMEM;					\
 									\
 		ret = hp_enforce_single_line_input(attr_value, count);	\
-		if (ret)						\
-			goto out_clear;					\
-									\
-		i = get_##type##_instance_id(kobj);			\
-		if (i < 0) {						\
-			ret = i;					\
-			goto out_clear;					\
+		if (!ret) {						\
+			i = get_##type##_instance_id(kobj);		\
+			if (i >= 0)					\
+				ret = validate_##type##_input(i, attr_value); \
 		}							\
-									\
-		ret = validate_##type##_input(i, attr_value);		\
-		if (ret)						\
-			goto out_clear;					\
-									\
-		ret = hp_set_attribute(kobj->name, attr_value);		\
-		if (ret)						\
-			goto out_clear;					\
-									\
-		update_##type##_value(i, attr_value);			\
-		if (bioscfg_drv.type##_data[i].common.requires_physical_presence) \
-			hp_set_reboot_and_signal_event();		\
-									\
-out_clear:								\
+		if (!ret)						\
+			ret = hp_set_attribute(kobj->name, attr_value);	\
+		if (!ret) {						\
+			update_##type##_value(i, attr_value);		\
+			if (bioscfg_drv.type##_data[i].common.requires_physical_presence)	\
+				hp_set_reboot_and_signal_event();	\
+		}							\
 		hp_clear_all_credentials();				\
+		kfree(attr_value);					\
+									\
 		return ret ? ret : count;				\
 	}
 

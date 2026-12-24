@@ -1290,8 +1290,7 @@ static DEVICE_ATTR_RW(gps);
  */
 static int asus_gps_rfkill_set(void *data, bool blocked)
 {
-	struct asus_rfkill *rfk = data;
-	struct asus_laptop *asus = rfk->asus;
+	struct asus_laptop *asus = data;
 
 	return asus_gps_switch(asus, !blocked);
 }

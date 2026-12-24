@@ -17,6 +17,7 @@
 
 /* Attribute parameters. */
 #define MLXREG_IO_ATT_SIZE	10
+#define MLXREG_IO_ATT_NUM	96
 
 /**
  * struct mlxreg_io_priv_data - driver's private data:
@@ -24,8 +25,8 @@
  * @pdev: platform device;
  * @pdata: platform data;
  * @hwmon: hwmon device;
- * @mlxreg_io_attr: NULL-terminated sysfs attribute pointers;
- * @mlxreg_io_dev_attr: sysfs sensor device attributes;
+ * @mlxreg_io_attr: sysfs attributes array;
+ * @mlxreg_io_dev_attr: sysfs sensor device attribute array;
  * @group: sysfs attribute group;
  * @groups: list of sysfs attribute group for hwmon registration;
  * @regsize: size of a register value;
@@ -35,8 +36,8 @@ struct mlxreg_io_priv_data {
 	struct platform_device *pdev;
 	struct mlxreg_core_platform_data *pdata;
 	struct device *hwmon;
-	struct attribute **mlxreg_io_attr;
-	struct sensor_device_attribute *mlxreg_io_dev_attr;
+	struct attribute *mlxreg_io_attr[MLXREG_IO_ATT_NUM + 1];
+	struct sensor_device_attribute mlxreg_io_dev_attr[MLXREG_IO_ATT_NUM];
 	struct attribute_group group;
 	const struct attribute_group *groups[2];
 	int regsize;
@@ -178,25 +179,15 @@ static struct device_attribute mlxreg_io_devattr_rw = {
 
 static int mlxreg_io_attr_init(struct mlxreg_io_priv_data *priv)
 {
-	int i, count = priv->pdata->counter;
+	int i;
 
-	if (count < 0)
-		return -EINVAL;
-
-	priv->mlxreg_io_dev_attr = devm_kzalloc_objs(&priv->pdev->dev,
-						     struct sensor_device_attribute,
-						     count);
-	if (!priv->mlxreg_io_dev_attr)
+	priv->group.attrs = devm_kzalloc_objs(&priv->pdev->dev,
+					      struct attribute *,
+					      priv->pdata->counter);
+	if (!priv->group.attrs)
 		return -ENOMEM;
 
-	/* One extra slot for the NULL terminator. */
-	priv->mlxreg_io_attr = devm_kzalloc_objs(&priv->pdev->dev,
-						 struct attribute *,
-						 count + 1);
-	if (!priv->mlxreg_io_attr)
-		return -ENOMEM;
-
-	for (i = 0; i < count; i++) {
+	for (i = 0; i < priv->pdata->counter; i++) {
 		priv->mlxreg_io_attr[i] =
 				&priv->mlxreg_io_dev_attr[i].dev_attr.attr;
 		memcpy(&priv->mlxreg_io_dev_attr[i].dev_attr,
@@ -255,15 +246,6 @@ static int mlxreg_io_probe(struct platform_device *pdev)
 		return err;
 	}
 
-	/*
-	 * Publish the attributes only after io_lock is initialized.
-	 * Registration makes the sysfs files visible, and a show or
-	 * store locks io_lock.
-	 */
-	err = devm_mutex_init(&pdev->dev, &priv->io_lock);
-	if (err)
-		return err;
-
 	priv->hwmon = devm_hwmon_device_register_with_groups(&pdev->dev,
 							     "mlxreg_io",
 							      priv,
@@ -274,7 +256,17 @@ static int mlxreg_io_probe(struct platform_device *pdev)
 		return PTR_ERR(priv->hwmon);
 	}
 
+	mutex_init(&priv->io_lock);
+	dev_set_drvdata(&pdev->dev, priv);
+
 	return 0;
+}
+
+static void mlxreg_io_remove(struct platform_device *pdev)
+{
+	struct mlxreg_io_priv_data *priv = dev_get_drvdata(&pdev->dev);
+
+	mutex_destroy(&priv->io_lock);
 }
 
 static struct platform_driver mlxreg_io_driver = {
@@ -282,6 +274,7 @@ static struct platform_driver mlxreg_io_driver = {
 	    .name = "mlxreg-io",
 	},
 	.probe = mlxreg_io_probe,
+	.remove = mlxreg_io_remove,
 };
 
 module_platform_driver(mlxreg_io_driver);

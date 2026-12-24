@@ -496,23 +496,24 @@ static int yogabook_pdev_probe(struct platform_device *pdev)
 	}
 	data->pen_touch_irq = r;
 
-	data->set_kbd_backlight = yogabook_pdev_set_kbd_backlight;
-
-	r = yogabook_probe(dev, data, "yogabook::kbd_backlight");
-	if (r)
-		goto error_put_devs;
-
 	r = request_irq(data->pen_touch_irq, yogabook_pen_touch_irq, IRQF_TRIGGER_FALLING,
 			"pen_touch_event", data);
 	if (r) {
 		dev_err_probe(dev, r, "Requesting pen_touch_event IRQ\n");
-		goto error_remove;
+		goto error_put_devs;
 	}
+
+	data->set_kbd_backlight = yogabook_pdev_set_kbd_backlight;
+
+	r = yogabook_probe(dev, data, "yogabook::kbd_backlight");
+	if (r)
+		goto error_free_irq;
 
 	return 0;
 
-error_remove:
-	yogabook_remove(data);
+error_free_irq:
+	free_irq(data->pen_touch_irq, data);
+	cancel_work_sync(&data->work);
 error_put_devs:
 	put_device(data->dig_dev);
 	put_device(data->kbd_dev);
@@ -523,8 +524,9 @@ static void yogabook_pdev_remove(struct platform_device *pdev)
 {
 	struct yogabook_data *data = platform_get_drvdata(pdev);
 
-	free_irq(data->pen_touch_irq, data);
 	yogabook_remove(data);
+	free_irq(data->pen_touch_irq, data);
+	cancel_work_sync(&data->work);
 	put_device(data->dig_dev);
 	put_device(data->kbd_dev);
 }

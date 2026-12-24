@@ -70,6 +70,8 @@ static DEFINE_PER_CPU(struct tpmi_cpu_info, tpmi_cpu_info);
 /* The dynamically assigned cpu hotplug state to free later */
 static enum cpuhp_state tpmi_hp_state __read_mostly;
 
+#define MAX_POWER_DOMAINS	8
+
 static cpumask_t *tpmi_power_domain_mask;
 
 static u16 *domain_die_map;
@@ -218,24 +220,6 @@ static int tpmi_cpu_online(unsigned int cpu)
 	return 0;
 }
 
-static int tpmi_cpu_offline(unsigned int cpu)
-{
-	struct tpmi_cpu_info *info = &per_cpu(tpmi_cpu_info, cpu);
-	int index;
-
-	if (hlist_unhashed(&info->hnode) || !tpmi_domain_is_valid(info))
-		return 0;
-
-	index = info->pkg_id * MAX_POWER_DOMAINS + info->punit_domain_id;
-
-	guard(mutex)(&tpmi_lock);
-
-	cpumask_clear_cpu(cpu, &tpmi_power_domain_mask[index]);
-	hash_del(&info->hnode);
-
-	return 0;
-}
-
 static int __init tpmi_init(void)
 {
 	const struct x86_cpu_id *id;
@@ -265,7 +249,7 @@ static int __init tpmi_init(void)
 
 	ret = cpuhp_setup_state(CPUHP_AP_ONLINE_DYN,
 				"platform/x86/tpmi_power_domains:online",
-				tpmi_cpu_online, tpmi_cpu_offline);
+				tpmi_cpu_online, NULL);
 	if (ret < 0)
 		goto free_domain_map;
 

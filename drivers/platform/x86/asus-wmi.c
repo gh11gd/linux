@@ -69,7 +69,6 @@ module_param(fnlock_default, bool, 0444);
 #define NOTIFY_KBD_BRTDWN		0xc5
 #define NOTIFY_KBD_BRTTOGGLE		0xc7
 #define NOTIFY_KBD_FBM			0x99
-#define NOTIFY_KBD_TTP_VIVO		0x9d
 #define NOTIFY_KBD_TTP			0xae
 #define NOTIFY_LID_FLIP			0xfa
 #define NOTIFY_LID_FLIP_ROG		0xbd
@@ -266,7 +265,6 @@ struct asus_wmi {
 	struct led_classdev micmute_led;
 	struct led_classdev mute_led;
 	struct led_classdev camera_led;
-	struct led_classdev user_status_led;
 	struct workqueue_struct *led_workqueue;
 	struct work_struct tpd_led_work;
 	struct work_struct wlan_led_work;
@@ -1597,7 +1595,7 @@ static DEVICE_ATTR_RW(mcu_powersave);
 /* Battery ********************************************************************/
 
 /* The battery maximum charging percentage */
-static int charge_end_threshold = -1;
+static int charge_end_threshold;
 
 static ssize_t charge_control_end_threshold_store(struct device *dev,
 						  struct device_attribute *attr,
@@ -1839,14 +1837,14 @@ int asus_hid_event(enum asus_hid_event event)
 		brightness -= 1;
 		break;
 	case ASUS_EV_BRTTOGGLE:
-		if (brightness >= asus->kbd_led.max_brightness)
+		if (brightness >= ASUS_EV_MAX_BRIGHTNESS)
 			brightness = 0;
 		else
 			brightness += 1;
 		break;
 	}
 
-	asus->kbd_led_wk = clamp_val(brightness, 0, asus->kbd_led.max_brightness);
+	asus->kbd_led_wk = clamp_val(brightness, 0, ASUS_EV_MAX_BRIGHTNESS);
 	asus->kbd_led_notify = true;
 	queue_work(asus->led_workqueue, &asus->kbd_led_work);
 	return 0;
@@ -1925,7 +1923,7 @@ static int kbd_led_read(struct asus_wmi *asus, int *level, int *env)
 		return retval;
 
 	if (level)
-		*level = min(retval & 0x7F, asus->kbd_led.max_brightness);
+		*level = retval & 0x7F;
 	if (env)
 		*env = (retval >> 8) & 0x7F;
 	return 0;
@@ -1939,7 +1937,7 @@ static void do_kbd_led_set(struct led_classdev *led_cdev, int value)
 	asus = container_of(led_cdev, struct asus_wmi, kbd_led);
 
 	scoped_guard(spinlock_irqsave, &asus_ref.lock)
-		asus->kbd_led_wk = clamp_val(value, 0, led_cdev->max_brightness);
+		asus->kbd_led_wk = clamp_val(value, 0, ASUS_EV_MAX_BRIGHTNESS);
 
 	if (asus->kbd_led_avail)
 		kbd_led_update(asus);
@@ -1960,10 +1958,10 @@ static int kbd_led_set(struct led_classdev *led_cdev, enum led_brightness value)
 	return 0;
 }
 
-static void kbd_led_set_by_kbd(struct asus_wmi *asus, int value)
+static void kbd_led_set_by_kbd(struct asus_wmi *asus, enum led_brightness value)
 {
 	scoped_guard(spinlock_irqsave, &asus_ref.lock) {
-		asus->kbd_led_wk = clamp_val(value, 0, ASUS_EV_MAX_BRIGHTNESS);
+		asus->kbd_led_wk = value;
 		asus->kbd_led_notify = true;
 	}
 	queue_work(asus->led_workqueue, &asus->kbd_led_work);
@@ -1977,8 +1975,7 @@ static enum led_brightness kbd_led_get(struct led_classdev *led_cdev)
 	asus = container_of(led_cdev, struct asus_wmi, kbd_led);
 
 	scoped_guard(spinlock_irqsave, &asus_ref.lock) {
-		if (!asus->kbd_led_avail ||
-		    asus->driver->quirks->kbd_led_no_readback)
+		if (!asus->kbd_led_avail)
 			return asus->kbd_led_wk;
 	}
 
@@ -2108,24 +2105,6 @@ static int camera_led_set(struct led_classdev *led_cdev,
 	return err < 0 ? err : 0;
 }
 
-static enum led_brightness user_status_led_get(struct led_classdev *led_cdev)
-{
-	struct asus_wmi *asus;
-
-	asus = container_of(led_cdev, struct asus_wmi, user_status_led);
-	return asus_wmi_get_devstate_simple(asus, ASUS_WMI_DEVID_USER_STATUS_LED);
-}
-
-static int user_status_led_set(struct led_classdev *led_cdev,
-			       enum led_brightness brightness)
-{
-	int state = brightness != LED_OFF;
-	int err;
-
-	err = asus_wmi_set_devstate(ASUS_WMI_DEVID_USER_STATUS_LED, state, NULL);
-	return err < 0 ? err : 0;
-}
-
 static void asus_wmi_led_exit(struct asus_wmi *asus)
 {
 	scoped_guard(spinlock_irqsave, &asus_ref.lock)
@@ -2137,7 +2116,6 @@ static void asus_wmi_led_exit(struct asus_wmi *asus)
 	led_classdev_unregister(&asus->micmute_led);
 	led_classdev_unregister(&asus->mute_led);
 	led_classdev_unregister(&asus->camera_led);
-	led_classdev_unregister(&asus->user_status_led);
 
 	if (asus->led_workqueue)
 		destroy_workqueue(asus->led_workqueue);
@@ -2186,10 +2164,8 @@ static int asus_wmi_led_init(struct asus_wmi *asus)
 	asus->kbd_led.flags = LED_BRIGHT_HW_CHANGED;
 	asus->kbd_led.brightness_set_blocking = kbd_led_set;
 	asus->kbd_led.brightness_get = kbd_led_get;
-	asus->kbd_led.max_brightness = asus->driver->quirks->kbd_led_on_off ?
-				       1 : ASUS_EV_MAX_BRIGHTNESS;
-	asus->kbd_led_avail = !asus->driver->quirks->kbd_led_no_wmi &&
-			      !kbd_led_read(asus, &led_val, NULL);
+	asus->kbd_led.max_brightness = ASUS_EV_MAX_BRIGHTNESS;
+	asus->kbd_led_avail = !kbd_led_read(asus, &led_val, NULL);
 	INIT_WORK(&asus->kbd_led_work, kbd_led_update_all);
 
 	if (asus->kbd_led_avail) {
@@ -2241,7 +2217,6 @@ static int asus_wmi_led_init(struct asus_wmi *asus)
 		asus->micmute_led.max_brightness = 1;
 		asus->micmute_led.brightness_set_blocking = micmute_led_set;
 		asus->micmute_led.default_trigger = "audio-micmute";
-		asus->micmute_led.flags = LED_CORE_SUSPENDRESUME;
 
 		rv = led_classdev_register(&asus->platform_device->dev,
 					   &asus->micmute_led);
@@ -2269,23 +2244,6 @@ static int asus_wmi_led_init(struct asus_wmi *asus)
 
 		rv = led_classdev_register(&asus->platform_device->dev,
 						&asus->camera_led);
-		if (rv)
-			goto error;
-	}
-
-	/*
-	 * Gate on a successful state read rather than asus_wmi_dev_is_present():
-	 * some firmware returns ASUS_WMI_UNSUPPORTED_METHOD (0xFFFFFFFE) for
-	 * this DEVID, which still has the DSTS presence bit set.
-	 */
-	if (asus_wmi_get_devstate_simple(asus, ASUS_WMI_DEVID_USER_STATUS_LED) >= 0) {
-		asus->user_status_led.name = ":" LED_FUNCTION_STATUS;
-		asus->user_status_led.max_brightness = 1;
-		asus->user_status_led.brightness_get = user_status_led_get;
-		asus->user_status_led.brightness_set_blocking = user_status_led_set;
-
-		rv = led_classdev_register(&asus->platform_device->dev,
-					   &asus->user_status_led);
 		if (rv)
 			goto error;
 	}
@@ -2462,18 +2420,18 @@ static void asus_hotplug_work(struct work_struct *work)
 
 static int asus_setup_pci_hotplug(struct asus_wmi *asus)
 {
+	int ret = -ENOMEM;
 	struct pci_bus *bus = pci_find_bus(0, 1);
-	struct workqueue_struct *workqueue;
-	int ret;
 
 	if (!bus) {
 		pr_err("Unable to find wifi PCI bus\n");
 		return -ENODEV;
 	}
 
-	workqueue = create_singlethread_workqueue("hotplug_workqueue");
-	if (!workqueue)
-		return -ENOMEM;
+	asus->hotplug_workqueue =
+	    create_singlethread_workqueue("hotplug_workqueue");
+	if (!asus->hotplug_workqueue)
+		goto error_workqueue;
 
 	INIT_WORK(&asus->hotplug_work, asus_hotplug_work);
 
@@ -2482,19 +2440,16 @@ static int asus_setup_pci_hotplug(struct asus_wmi *asus)
 	ret = pci_hp_register(&asus->hotplug_slot, bus, 0, "asus-wifi");
 	if (ret) {
 		pr_err("Unable to register hotplug slot - %d\n", ret);
-		asus->hotplug_slot.ops = NULL;
-		/*
-		 * If another driver owns PCI hotplug, the notifier can
-		 * still update the WLAN rfkill state.
-		 */
-		if (ret != -EBUSY) {
-			destroy_workqueue(workqueue);
-			return ret;
-		}
+		goto error_register;
 	}
 
-	asus->hotplug_workqueue = workqueue;
 	return 0;
+
+error_register:
+	asus->hotplug_slot.ops = NULL;
+	destroy_workqueue(asus->hotplug_workqueue);
+error_workqueue:
+	return ret;
 }
 
 /*
@@ -2577,13 +2532,9 @@ static void asus_wmi_rfkill_exit(struct asus_wmi *asus)
 	if (asus->driver->wlan_ctrl_by_user && ashs_present())
 		return;
 
-	if (asus->hotplug_workqueue) {
-		asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P5");
-		asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P6");
-		asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P7");
-		destroy_workqueue(asus->hotplug_workqueue);
-		asus->hotplug_workqueue = NULL;
-	}
+	asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P5");
+	asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P6");
+	asus_unregister_rfkill_notifier(asus, "\\_SB.PCI0.P0P7");
 	if (asus->wlan.rfkill) {
 		rfkill_unregister(asus->wlan.rfkill);
 		rfkill_destroy(asus->wlan.rfkill);
@@ -2596,6 +2547,8 @@ static void asus_wmi_rfkill_exit(struct asus_wmi *asus)
 	asus_rfkill_hotplug(asus);
 	if (asus->hotplug_slot.ops)
 		pci_hp_deregister(&asus->hotplug_slot);
+	if (asus->hotplug_workqueue)
+		destroy_workqueue(asus->hotplug_workqueue);
 
 	if (asus->bluetooth.rfkill) {
 		rfkill_unregister(asus->bluetooth.rfkill);
@@ -2671,8 +2624,12 @@ static int asus_wmi_rfkill_init(struct asus_wmi *asus)
 		goto exit;
 
 	result = asus_setup_pci_hotplug(asus);
-	if (result)
-		goto exit;
+	/*
+	 * If we get -EBUSY then something else is handling the PCI hotplug -
+	 * don't fail in this case
+	 */
+	if (result == -EBUSY)
+		result = 0;
 
 	asus_register_rfkill_notifier(asus, "\\_SB.PCI0.P0P5");
 	asus_register_rfkill_notifier(asus, "\\_SB.PCI0.P0P6");
@@ -3676,7 +3633,7 @@ static int fan_curve_get_factory_default(struct asus_wmi *asus, u32 fan_dev)
 	err = asus_wmi_evaluate_method_buf(asus->dsts_id, fan_dev, mode, buf,
 					   FAN_CURVE_BUF_LEN);
 	if (err) {
-		pr_debug("%s (0x%08x) failed: %d\n", __func__, fan_dev, err);
+		pr_warn("%s (0x%08x) failed: %d\n", __func__, fan_dev, err);
 		return err;
 	}
 
@@ -4720,9 +4677,9 @@ static int asus_wmi_get_event_code(union acpi_object *obj)
 
 static void asus_wmi_handle_event_code(int code, struct asus_wmi *asus)
 {
+	enum led_brightness led_value;
 	unsigned int key_value = 1;
 	bool autorelease = 1;
-	int led_value;
 
 	if (asus->driver->key_filter) {
 		asus->driver->key_filter(asus->driver, &code, &key_value,
@@ -4749,7 +4706,7 @@ static void asus_wmi_handle_event_code(int code, struct asus_wmi *asus)
 		return;
 	}
 	if (code == NOTIFY_KBD_BRTTOGGLE) {
-		if (led_value >= asus->kbd_led.max_brightness)
+		if (led_value >= ASUS_EV_MAX_BRIGHTNESS)
 			kbd_led_set_by_kbd(asus, 0);
 		else
 			kbd_led_set_by_kbd(asus, led_value + 1);
@@ -4770,12 +4727,6 @@ static void asus_wmi_handle_event_code(int code, struct asus_wmi *asus)
 	if (code == NOTIFY_KEYSTONE) {
 		if (asus->keystone_available)
 			asus_wmi_keystone_notify(asus);
-		return;
-	}
-
-	if (code == NOTIFY_KBD_TTP_VIVO &&
-	    asus->throttle_thermal_policy_dev == ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY_VIVO) {
-		platform_profile_cycle();
 		return;
 	}
 
@@ -5414,7 +5365,7 @@ static void asus_wmi_remove(struct platform_device *device)
 
 /* Platform driver - hibernate/resume callbacks *******************************/
 
-static int asus_wmi_thaw(struct device *device)
+static int asus_hotk_thaw(struct device *device)
 {
 	struct asus_wmi *asus = dev_get_drvdata(device);
 
@@ -5433,7 +5384,7 @@ static int asus_wmi_thaw(struct device *device)
 	return 0;
 }
 
-static int asus_wmi_resume(struct device *device)
+static int asus_hotk_resume(struct device *device)
 {
 	struct asus_wmi *asus = dev_get_drvdata(device);
 
@@ -5448,7 +5399,7 @@ static int asus_wmi_resume(struct device *device)
 	return 0;
 }
 
-static int asus_wmi_restore(struct device *device)
+static int asus_hotk_restore(struct device *device)
 {
 	struct asus_wmi *asus = dev_get_drvdata(device);
 	int bl;
@@ -5491,16 +5442,11 @@ static int asus_wmi_restore(struct device *device)
 	if (asus_wmi_has_fnlock_key(asus))
 		asus_wmi_fnlock_update(asus);
 
-	if (asus->battery_rsoc_available &&
-	    charge_end_threshold >= 0 && charge_end_threshold <= 100)
-		asus_wmi_set_devstate(ASUS_WMI_DEVID_RSOC,
-				      charge_end_threshold, NULL);
-
 	asus_wmi_tablet_mode_get_state(asus);
 	return 0;
 }
 
-static int asus_wmi_prepare(struct device *device)
+static int asus_hotk_prepare(struct device *device)
 {
 	if (use_ally_mcu_hack == ASUS_WMI_ALLY_MCU_HACK_ENABLED) {
 		acpi_execute_simple_method(NULL, ASUS_USB0_PWR_EC0_CSEE,
@@ -5544,10 +5490,10 @@ static void asus_s2idle_check_unregister(void) {}
 #endif /* CONFIG_SUSPEND */
 
 static const struct dev_pm_ops asus_pm_ops = {
-	.thaw = asus_wmi_thaw,
-	.restore = asus_wmi_restore,
-	.resume = asus_wmi_resume,
-	.prepare = asus_wmi_prepare,
+	.thaw = asus_hotk_thaw,
+	.restore = asus_hotk_restore,
+	.resume = asus_hotk_resume,
+	.prepare = asus_hotk_prepare,
 };
 
 /* Registration ***************************************************************/

@@ -366,9 +366,9 @@ void hp_exit_secure_platform_attributes(void)
 
 int hp_populate_secure_platform_data(struct kobject *attr_name_kobj)
 {
-	int ret;
-
 	/* Populate data for Secure Platform Management */
+	bioscfg_drv.spm_data.attr_name_kobj = attr_name_kobj;
+
 	strscpy(bioscfg_drv.spm_data.attribute_name, SPM_STR);
 
 	bioscfg_drv.spm_data.is_enabled = 0;
@@ -380,10 +380,5 @@ int hp_populate_secure_platform_data(struct kobject *attr_name_kobj)
 	bioscfg_drv.spm_data.signing_key = NULL;
 	bioscfg_drv.spm_data.auth_token = NULL;
 
-	ret = sysfs_create_group(attr_name_kobj, &secure_platform_attr_group);
-	if (ret)
-		return ret;
-
-	bioscfg_drv.spm_data.attr_name_kobj = attr_name_kobj;
-	return 0;
+	return sysfs_create_group(attr_name_kobj, &secure_platform_attr_group);
 }

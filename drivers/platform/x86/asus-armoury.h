@@ -25,7 +25,6 @@
  * @max: Maximum accepted value. Above this returns -EINVAL.
  * @store_value: Pointer to where the parsed value should be stored.
  * @wmi_dev: The WMI function ID to use.
- * @fsname: The name of the attribute's group directory, for sysfs_notify().
  *
  * This function is intended to be generic so it can be called from any "_store"
  * attribute which works only with integers.
@@ -41,7 +40,7 @@
  */
 ssize_t armoury_attr_uint_store(struct kobject *kobj, struct kobj_attribute *attr,
 				const char *buf, size_t count, u32 min, u32 max,
-				u32 *store_value, u32 wmi_dev, const char *fsname);
+				u32 *store_value, u32 wmi_dev);
 
 /**
  * armoury_attr_uint_show() - Receive an uint from a WMI method.
@@ -73,13 +72,13 @@ ssize_t armoury_attr_uint_show(struct kobject *kobj, struct kobj_attribute *attr
 #define __ASUS_ATTR_RW(_func, _name) \
 	__ATTR(_name, 0644, _func##_##_name##_show, _func##_##_name##_store)
 
-#define __WMI_STORE_INT(_attr, _min, _max, _wmi, _fsname)			\
+#define __WMI_STORE_INT(_attr, _min, _max, _wmi)				\
 	static ssize_t _attr##_store(struct kobject *kobj,			\
 				     struct kobj_attribute *attr,		\
 				     const char *buf, size_t count)		\
 	{									\
 		return armoury_attr_uint_store(kobj, attr, buf, count, _min,	\
-					_max, NULL, _wmi, _fsname);		\
+					_max, NULL, _wmi);			\
 	}
 
 #define ASUS_WMI_SHOW_INT(_attr, _wmi)						\
@@ -162,8 +161,7 @@ ssize_t armoury_attr_uint_show(struct kobject *kobj, struct kobj_attribute *attr
 
 #define __ATTR_RW_INT_GROUP_ENUM(_attrname, _minv, _maxv, _wmi, _fsname,\
 				 _possible, _dispname)			\
-	__WMI_STORE_INT(_attrname##_current_value, _minv, _maxv, _wmi,	\
-			_fsname);					\
+	__WMI_STORE_INT(_attrname##_current_value, _minv, _maxv, _wmi);	\
 	ASUS_WMI_SHOW_INT(_attrname##_current_value, _wmi);	\
 	static struct kobj_attribute attr_##_attrname##_current_value =	\
 		__ASUS_ATTR_RW(_attrname, current_value);		\
@@ -324,7 +322,7 @@ ssize_t armoury_attr_uint_show(struct kobject *kobj, struct kobj_attribute *attr
 	static struct kobj_attribute attr_##_attrname##_default_value =		\
 		__ASUS_ATTR_RO(_attrname, default_value)
 
-#define __ROG_TUNABLE_RW(_attr, _wmi, _fsname)					\
+#define __ROG_TUNABLE_RW(_attr, _wmi)						\
 	static ssize_t _attr##_current_value_store(				\
 		struct kobject *kobj, struct kobj_attribute *attr,		\
 		const char *buf, size_t count)					\
@@ -341,7 +339,7 @@ ssize_t armoury_attr_uint_show(struct kobject *kobj, struct kobj_attribute *attr
 		return armoury_attr_uint_store(kobj, attr, buf, count,		\
 				       tunables->power_limits->_attr##_min,	\
 				       tunables->power_limits->_attr##_max,	\
-				       &tunables->_attr, _wmi, _fsname);	\
+				       &tunables->_attr, _wmi);			\
 	}									\
 	static ssize_t _attr##_current_value_show(				\
 		struct kobject *kobj, struct kobj_attribute *attr, char *buf)	\
@@ -358,7 +356,7 @@ ssize_t armoury_attr_uint_show(struct kobject *kobj, struct kobj_attribute *attr
 
 #define ASUS_ATTR_GROUP_ROG_TUNABLE(_attrname, _fsname, _wmi, _dispname)	\
 	__ASUS_POWER_TUNABLE_GROUP_VISIBLE(_attrname, _fsname, _wmi);	\
-	__ROG_TUNABLE_RW(_attrname, _wmi, _fsname);			\
+	__ROG_TUNABLE_RW(_attrname, _wmi);				\
 	__ROG_TUNABLE_SHOW_DEFAULT(_attrname);				\
 	__ROG_TUNABLE_SHOW(min_value, _attrname, _attrname##_min);	\
 	__ROG_TUNABLE_SHOW(max_value, _attrname, _attrname##_max);	\
@@ -1231,57 +1229,6 @@ static const struct dmi_system_id power_limits[] = {
 	},
 	{
 		.matches = {
-			DMI_MATCH(DMI_BOARD_NAME, "FX707VV"),
-		},
-		.driver_data = &(struct power_data) {
-			.ac_data = &(struct power_limits) {
-				.ppt_pl1_spl_min = 28,
-				.ppt_pl1_spl_def = 115,
-				.ppt_pl1_spl_max = 135,
-				.ppt_pl2_sppt_min = 28,
-				.ppt_pl2_sppt_max = 135,
-				.nv_dynamic_boost_min = 5,
-				.nv_dynamic_boost_max = 25,
-				.nv_temp_target_min = 75,
-				.nv_temp_target_max = 87,
-			},
-			.dc_data = &(struct power_limits) {
-				.ppt_pl1_spl_min = 25,
-				.ppt_pl1_spl_max = 45,
-				.ppt_pl2_sppt_min = 35,
-				.ppt_pl2_sppt_max = 60,
-				.nv_temp_target_min = 75,
-				.nv_temp_target_max = 87,
-			},
-			.requires_fan_curve = true,
-		},
-	},
-	{
-		.matches = {
-			DMI_MATCH(DMI_BOARD_NAME, "FX707ZC4"),
-		},
-		.driver_data = &(struct power_data) {
-			.ac_data = &(struct power_limits) {
-				.ppt_pl1_spl_min = 25,
-				.ppt_pl1_spl_def = 45,
-				.ppt_pl1_spl_max = 90,
-				.ppt_pl2_sppt_min = 35,
-				.ppt_pl2_sppt_def = 90,
-				.ppt_pl2_sppt_max = 115,
-			},
-			.dc_data = &(struct power_limits) {
-				.ppt_pl1_spl_min = 25,
-				.ppt_pl1_spl_def = 35,
-				.ppt_pl1_spl_max = 45,
-				.ppt_pl2_sppt_min = 35,
-				.ppt_pl2_sppt_def = 60,
-				.ppt_pl2_sppt_max = 60,
-			},
-			.requires_fan_curve = true,
-		},
-	},
-	{
-		.matches = {
 			DMI_MATCH(DMI_BOARD_NAME, "G533QS"),
 		},
 		.driver_data = &(struct power_data) {
@@ -1434,38 +1381,6 @@ static const struct dmi_system_id power_limits[] = {
 				.ppt_pl3_fppt_max = 80,
 				.nv_temp_target_min = 75,
 				.nv_temp_target_max = 87,
-			},
-			.dc_data = &(struct power_limits) {
-				.ppt_pl1_spl_min = 15,
-				.ppt_pl1_spl_max = 35,
-				.ppt_pl2_sppt_min = 25,
-				.ppt_pl2_sppt_max = 35,
-				.ppt_pl3_fppt_min = 35,
-				.ppt_pl3_fppt_max = 65,
-				.nv_temp_target_min = 75,
-				.nv_temp_target_max = 87,
-			},
-			.requires_fan_curve = true,
-		},
-	},
-	{
-		.matches = {
-			DMI_MATCH(DMI_BOARD_NAME, "GA403GM"),
-		},
-		.driver_data = &(struct power_data) {
-			.ac_data = &(struct power_limits) {
-				.ppt_pl1_spl_min = 15,
-				.ppt_pl1_spl_max = 80,
-				.ppt_pl2_sppt_min = 25,
-				.ppt_pl2_sppt_max = 80,
-				.ppt_pl3_fppt_min = 35,
-				.ppt_pl3_fppt_max = 80,
-				.nv_dynamic_boost_min = 0,
-				.nv_dynamic_boost_max = 15,
-				.nv_temp_target_min = 75,
-				.nv_temp_target_max = 87,
-				.nv_tgp_min = 55,
-				.nv_tgp_max = 85,
 			},
 			.dc_data = &(struct power_limits) {
 				.ppt_pl1_spl_min = 15,
@@ -2721,40 +2636,6 @@ static const struct dmi_system_id power_limits[] = {
 				.ppt_pl2_sppt_max = 80,
 			},
 			.requires_fan_curve = false,
-		},
-	},
-	{
-		.matches = {
-			DMI_MATCH(DMI_BOARD_NAME, "G814FP"),
-		},
-		.driver_data = &(struct power_data) {
-			.ac_data = &(struct power_limits) {
-				.ppt_pl1_spl_min = 30,
-				.ppt_pl1_spl_max = 120,
-				.ppt_pl2_sppt_min = 65,
-				.ppt_pl2_sppt_def = 140,
-				.ppt_pl2_sppt_max = 162,
-				.ppt_pl3_fppt_min = 65,
-				.ppt_pl3_fppt_def = 140,
-				.ppt_pl3_fppt_max = 162,
-				.nv_temp_target_min = 75,
-				.nv_temp_target_max = 87,
-				.nv_dynamic_boost_min = 5,
-				.nv_dynamic_boost_max = 15,
-				.nv_tgp_min = 50,
-				.nv_tgp_max = 100,
-			},
-			.dc_data = &(struct power_limits) {
-				.ppt_pl1_spl_min = 25,
-				.ppt_pl1_spl_max = 65,
-				.ppt_pl2_sppt_min = 25,
-				.ppt_pl2_sppt_max = 65,
-				.ppt_pl3_fppt_min = 35,
-				.ppt_pl3_fppt_max = 75,
-				.nv_temp_target_min = 75,
-				.nv_temp_target_max = 87,
-			},
-			.requires_fan_curve = true,
 		},
 	},
 	{

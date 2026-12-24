@@ -125,7 +125,6 @@ static int scu_ipc_release(struct inode *inode, struct file *file)
 }
 
 static const struct file_operations scu_ipc_fops = {
-	.owner = THIS_MODULE,
 	.unlocked_ioctl = scu_ipc_ioctl,
 	.open = scu_ipc_open,
 	.release = scu_ipc_release,

@@ -9,19 +9,17 @@
  * Copyright (C) 2025 Derek J. Clark <derekjohn.clark@gmail.com>
  */
 
+#include <linux/acpi.h>
 #include <linux/export.h>
 #include <linux/module.h>
 #include <linux/notifier.h>
 #include <linux/types.h>
 #include <linux/wmi.h>
 
-#include <asm/byteorder.h>
-
 #include "wmi-events.h"
 #include "wmi-helpers.h"
 
 #define THERMAL_MODE_EVENT_GUID "D320289E-8FEA-41E0-86F9-911D83151B5F"
-#define YOGA_MODE_CHANGE_EVENT_GUID "06129D99-6083-4164-81AD-F092F9D773A6"
 
 #define LWMI_EVENT_DEVICE(guid, type)                        \
 	.guid_string = (guid), .context = &(enum lwmi_events_type) \
@@ -112,24 +110,25 @@ EXPORT_SYMBOL_NS_GPL(devm_lwmi_events_register_notifier, "LENOVO_WMI_EVENTS");
 /**
  * lwmi_events_notify() - Call functions for the notifier call chain.
  * @wdev: The parent WMI device of the driver.
- * @buf: WMI buffer passed by the registered WMI Event.
+ * @obj: ACPI object passed by the registered WMI Event.
  *
  * Validate WMI event data and notify all registered drivers of the event and
  * its output.
  *
  * Return: 0 on success, or an error code.
  */
-static void lwmi_events_notify(struct wmi_device *wdev, const struct wmi_buffer *buf)
+static void lwmi_events_notify(struct wmi_device *wdev, union acpi_object *obj)
 {
 	struct lwmi_events_priv *priv = dev_get_drvdata(&wdev->dev);
-	void *notif_data = NULL;
 	int sel_prof;
-	u32 ymc_mode;
 	int ret;
 
 	switch (priv->type) {
 	case LWMI_EVENT_THERMAL_MODE:
-		sel_prof = le32_to_cpup(buf->data);
+		if (obj->type != ACPI_TYPE_INTEGER)
+			return;
+
+		sel_prof = obj->integer.value;
 
 		switch (sel_prof) {
 		case LWMI_GZ_THERMAL_MODE_QUIET:
@@ -137,27 +136,21 @@ static void lwmi_events_notify(struct wmi_device *wdev, const struct wmi_buffer 
 		case LWMI_GZ_THERMAL_MODE_PERFORMANCE:
 		case LWMI_GZ_THERMAL_MODE_EXTREME:
 		case LWMI_GZ_THERMAL_MODE_CUSTOM:
-			notif_data = &sel_prof;
-			break;
+			ret = blocking_notifier_call_chain(&events_chain_head,
+							   LWMI_EVENT_THERMAL_MODE,
+							   &sel_prof);
+			if (ret == NOTIFY_BAD)
+				dev_err(&wdev->dev,
+					"Failed to send notification to call chain for WMI Events\n");
+			return;
 		default:
 			dev_err(&wdev->dev, "Got invalid thermal mode: %x",
 				sel_prof);
 			return;
 		}
 		break;
-	case LWMI_EVENT_YOGA_MODE_CHANGE:
-		ymc_mode = le32_to_cpup(buf->data);
-		notif_data = &ymc_mode;
-		break;
 	default:
 		return;
-	}
-
-	ret = blocking_notifier_call_chain(&events_chain_head, priv->type, notif_data);
-	if (ret == NOTIFY_BAD) {
-		dev_err(&wdev->dev,
-			"Failed to send notification to call chain for WMI event type %d\n",
-			priv->type);
 	}
 }
 
@@ -181,7 +174,6 @@ static int lwmi_events_probe(struct wmi_device *wdev, const void *context)
 
 static const struct wmi_device_id lwmi_events_id_table[] = {
 	{ LWMI_EVENT_DEVICE(THERMAL_MODE_EVENT_GUID, LWMI_EVENT_THERMAL_MODE) },
-	{ LWMI_EVENT_DEVICE(YOGA_MODE_CHANGE_EVENT_GUID, LWMI_EVENT_YOGA_MODE_CHANGE) },
 	{}
 };
 
@@ -193,7 +185,7 @@ static struct wmi_driver lwmi_events_driver = {
 	.id_table = lwmi_events_id_table,
 	.min_event_size = sizeof(u32),
 	.probe = lwmi_events_probe,
-	.notify_new = lwmi_events_notify,
+	.notify = lwmi_events_notify,
 	.no_singleton = true,
 };
 
