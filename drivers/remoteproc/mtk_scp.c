@@ -754,19 +754,17 @@ stop:
 
 static void *mt8183_scp_da_to_va(struct mtk_scp *scp, u64 da, size_t len)
 {
-	u64 offset;
+	int offset;
 	const struct mtk_scp_sizes_data *scp_sizes;
 
 	scp_sizes = scp->data->scp_sizes;
 	if (da < scp->sram_size) {
 		offset = da;
-		if (len <= scp->sram_size - offset)
+		if (offset >= 0 && (offset + len) <= scp->sram_size)
 			return (void __force *)scp->sram_base + offset;
 	} else if (scp_sizes->max_dram_size) {
 		offset = da - scp->dma_addr;
-		if (da >= scp->dma_addr &&
-		    offset <= scp_sizes->max_dram_size &&
-		    len <= scp_sizes->max_dram_size - offset)
+		if (offset >= 0 && (offset + len) <= scp_sizes->max_dram_size)
 			return scp->cpu_addr + offset;
 	}
 
@@ -775,30 +773,30 @@ static void *mt8183_scp_da_to_va(struct mtk_scp *scp, u64 da, size_t len)
 
 static void *mt8192_scp_da_to_va(struct mtk_scp *scp, u64 da, size_t len)
 {
-	u64 offset;
+	int offset;
 	const struct mtk_scp_sizes_data *scp_sizes;
 
 	scp_sizes = scp->data->scp_sizes;
-	if (da >= scp->sram_phys) {
+	if (da >= scp->sram_phys &&
+	    (da + len) <= scp->sram_phys + scp->sram_size) {
 		offset = da - scp->sram_phys;
-		if (offset <= scp->sram_size && len <= scp->sram_size - offset)
-			return (void __force *)scp->sram_base + offset;
+		return (void __force *)scp->sram_base + offset;
 	}
 
 	/* optional memory region */
-	if (scp->cluster->l1tcm_size && da >= scp->cluster->l1tcm_phys) {
+	if (scp->cluster->l1tcm_size &&
+	    da >= scp->cluster->l1tcm_phys &&
+	    (da + len) <= scp->cluster->l1tcm_phys + scp->cluster->l1tcm_size) {
 		offset = da - scp->cluster->l1tcm_phys;
-		if (offset <= scp->cluster->l1tcm_size &&
-		    len <= scp->cluster->l1tcm_size - offset)
-			return (void __force *)scp->cluster->l1tcm_base + offset;
+		return (void __force *)scp->cluster->l1tcm_base + offset;
 	}
 
 	/* optional memory region */
-	if (scp_sizes->max_dram_size && da >= scp->dma_addr) {
+	if (scp_sizes->max_dram_size &&
+	    da >= scp->dma_addr &&
+	    (da + len) <= scp->dma_addr + scp_sizes->max_dram_size) {
 		offset = da - scp->dma_addr;
-		if (offset <= scp_sizes->max_dram_size &&
-		    len <= scp_sizes->max_dram_size - offset)
-			return scp->cpu_addr + offset;
+		return scp->cpu_addr + offset;
 	}
 
 	return NULL;

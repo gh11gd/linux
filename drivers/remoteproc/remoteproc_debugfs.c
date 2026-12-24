@@ -73,16 +73,19 @@ static ssize_t rproc_coredump_write(struct file *filp,
 				    loff_t *ppos)
 {
 	struct rproc *rproc = filp->private_data;
-	int err = 0;
+	int ret, err = 0;
 	char buf[20];
 
-	if (count < 1 || count >= sizeof(buf))
+	if (count < 1 || count > sizeof(buf))
 		return -EINVAL;
 
-	if (copy_from_user(buf, user_buf, count))
+	ret = copy_from_user(buf, user_buf, count);
+	if (ret)
 		return -EFAULT;
 
-	buf[count] = '\0';
+	/* remove end of line */
+	if (buf[count - 1] == '\n')
+		buf[count - 1] = '\0';
 
 	if (rproc->state == RPROC_CRASHED) {
 		dev_err(&rproc->dev, "can't change coredump configuration\n");
@@ -90,11 +93,11 @@ static ssize_t rproc_coredump_write(struct file *filp,
 		goto out;
 	}
 
-	if (sysfs_streq(buf, "disabled")) {
+	if (!strncmp(buf, "disabled", count)) {
 		rproc->dump_conf = RPROC_COREDUMP_DISABLED;
-	} else if (sysfs_streq(buf, "enabled")) {
+	} else if (!strncmp(buf, "enabled", count)) {
 		rproc->dump_conf = RPROC_COREDUMP_ENABLED;
-	} else if (sysfs_streq(buf, "inline")) {
+	} else if (!strncmp(buf, "inline", count)) {
 		rproc->dump_conf = RPROC_COREDUMP_INLINE;
 	} else {
 		dev_err(&rproc->dev, "Invalid coredump configuration\n");
@@ -208,22 +211,26 @@ rproc_recovery_write(struct file *filp, const char __user *user_buf,
 {
 	struct rproc *rproc = filp->private_data;
 	char buf[10];
+	int ret;
 
-	if (count < 1 || count >= sizeof(buf))
+	if (count < 1 || count > sizeof(buf))
 		return -EINVAL;
 
-	if (copy_from_user(buf, user_buf, count))
+	ret = copy_from_user(buf, user_buf, count);
+	if (ret)
 		return -EFAULT;
 
-	buf[count] = '\0';
+	/* remove end of line */
+	if (buf[count - 1] == '\n')
+		buf[count - 1] = '\0';
 
-	if (sysfs_streq(buf, "enabled")) {
+	if (!strncmp(buf, "enabled", count)) {
 		/* change the flag and begin the recovery process if needed */
 		rproc->recovery_disabled = false;
 		rproc_trigger_recovery(rproc);
-	} else if (sysfs_streq(buf, "disabled")) {
+	} else if (!strncmp(buf, "disabled", count)) {
 		rproc->recovery_disabled = true;
-	} else if (sysfs_streq(buf, "recover")) {
+	} else if (!strncmp(buf, "recover", count)) {
 		/* begin the recovery process without changing the flag */
 		rproc_trigger_recovery(rproc);
 	} else {

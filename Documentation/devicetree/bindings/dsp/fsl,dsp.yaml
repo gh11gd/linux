@@ -84,14 +84,12 @@ properties:
 
   resets:
     minItems: 1
-    maxItems: 3
 
   reset-names:
     minItems: 1
     items:
       - const: runstall
       - const: softreset
-      - const: dbgreset
 
   access-controllers:
     maxItems: 1
@@ -185,8 +183,6 @@ allOf:
             enum:
               - fsl,imx8mp-dsp
               - fsl,imx8mp-hifi4
-              - fsl,imx8ulp-dsp
-              - fsl,imx8ulp-hifi4
     then:
       required:
         - resets

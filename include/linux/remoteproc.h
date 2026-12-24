@@ -75,10 +75,6 @@ enum rsc_handling_status {
  * @detach:	detach from a device, leaving it powered up
  * @kick:	kick a virtqueue (virtqueue id given as a parameter)
  * @da_to_va:	optional platform hook to perform address translations
- * @memcpy_tova:optional platform hook to copy data into remote memory range
- *              The objective is to copy [src...src+filesz] to the remote
- *              processor's address da and set the remainder of the memory range
- *              (i.e. [da+filesz...da+memsz]) to zero.
  * @parse_fw:	parse firmware to extract information (e.g. resource table)
  * @handle_rsc:	optional platform hook to handle vendor resources. Should return
  *		RSC_HANDLED if resource was handled, RSC_IGNORED if not handled
@@ -103,9 +99,6 @@ struct rproc_ops {
 	int (*detach)(struct rproc *rproc);
 	void (*kick)(struct rproc *rproc, int vqid);
 	void * (*da_to_va)(struct rproc *rproc, u64 da, size_t len, bool *is_iomem);
-	int (*memcpy_tova)(struct rproc *rproc, u64 da, const void *src,
-			   size_t filesz, size_t memsz);
-
 	int (*parse_fw)(struct rproc *rproc, const struct firmware *fw);
 	int (*handle_rsc)(struct rproc *rproc, u32 rsc_type, void *rsc,
 			  int offset, int avail);
@@ -235,7 +228,8 @@ enum rproc_features {
  * @carveouts: list of physically contiguous memory allocations
  * @mappings: list of iommu mappings we initiated, needed on shutdown
  * @bootaddr: address of first instruction to boot rproc with (optional)
- * @vq_srcu: SRCU domain for the virtqueue callbacks of the virtio devices
+ * @rvdevs: list of remote virtio devices
+ * @vq_srcu: SRCU domain for the virtqueue callbacks of @rvdevs
  * @subdevs: list of subdevices, to following the running state
  * @notifyids: idr for dynamically assigning rproc-wide unique notify ids
  * @index: index of this rproc device
@@ -281,6 +275,7 @@ struct rproc {
 	struct list_head carveouts;
 	struct list_head mappings;
 	u64 bootaddr;
+	struct list_head rvdevs;
 	struct srcu_struct vq_srcu;
 	struct list_head subdevs;
 	struct idr notifyids;
@@ -354,8 +349,9 @@ struct rproc_vring {
 /**
  * struct rproc_vdev - remoteproc state for a supported virtio device
  * @subdev: handle for registering the vdev as a rproc subdevice
- * @dev: parent remoteproc virtio device
+ * @pdev: remoteproc virtio platform device
  * @id: virtio device id (as in virtio_ids.h)
+ * @node: list node
  * @rproc: the rproc handle
  * @vring: the vrings for this vdev
  * @rsc_offset: offset of the vdev's resource entry
@@ -363,9 +359,10 @@ struct rproc_vring {
  */
 struct rproc_vdev {
 	struct rproc_subdev subdev;
-	struct device *dev;
+	struct platform_device *pdev;
 
 	unsigned int id;
+	struct list_head node;
 	struct rproc *rproc;
 	struct rproc_vring vring[RVDEV_NUM_VRINGS];
 	u32 rsc_offset;

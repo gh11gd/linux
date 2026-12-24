@@ -61,16 +61,10 @@ void k3_rproc_mbox_callback(struct mbox_client *client, void *data)
 	switch (msg) {
 	case RP_MBOX_CRASH:
 		/*
-		 * Report only a crash of a core that Linux booted. Once the
-		 * remoteproc core marks an IPC-only core crashed, it can no
-		 * longer detach from it. The state is never RPROC_RUNNING
-		 * before devm_rproc_add(), so a failed probe cannot leave
-		 * crash work queued.
+		 * remoteproc detected an exception, but error recovery is not
+		 * supported. So, just log this for now
 		 */
-		if (rproc->state == RPROC_RUNNING)
-			rproc_report_crash(rproc, RPROC_FATAL_ERROR);
-		else
-			dev_err(dev, "K3 rproc %s crashed\n", rproc->name);
+		dev_err(dev, "K3 rproc %s crashed\n", rproc->name);
 		break;
 	case RP_MBOX_ECHO_REPLY:
 		dev_info(dev, "received echo reply from %s\n", rproc->name);
@@ -362,8 +356,7 @@ void *k3_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len, bool *is_iomem)
 	struct k3_rproc *kproc = rproc->priv;
 	void __iomem *va = NULL;
 	phys_addr_t bus_addr;
-	u32 dev_addr;
-	u64 offset;
+	u32 dev_addr, offset;
 	size_t size;
 	int i;
 
@@ -376,21 +369,17 @@ void *k3_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len, bool *is_iomem)
 		size = kproc->mem[i].size;
 
 		/* handle rproc-view addresses */
-		if (da >= dev_addr) {
+		if (da >= dev_addr && ((da + len) <= (dev_addr + size))) {
 			offset = da - dev_addr;
-			if (offset <= size && len <= size - offset) {
-				va = kproc->mem[i].cpu_addr + offset;
-				return (__force void *)va;
-			}
+			va = kproc->mem[i].cpu_addr + offset;
+			return (__force void *)va;
 		}
 
 		/* handle SoC-view addresses */
-		if (da >= bus_addr) {
+		if (da >= bus_addr && (da + len) <= (bus_addr + size)) {
 			offset = da - bus_addr;
-			if (offset <= size && len <= size - offset) {
-				va = kproc->mem[i].cpu_addr + offset;
-				return (__force void *)va;
-			}
+			va = kproc->mem[i].cpu_addr + offset;
+			return (__force void *)va;
 		}
 	}
 
@@ -399,12 +388,10 @@ void *k3_rproc_da_to_va(struct rproc *rproc, u64 da, size_t len, bool *is_iomem)
 		dev_addr = kproc->rmem[i].dev_addr;
 		size = kproc->rmem[i].size;
 
-		if (da >= dev_addr) {
+		if (da >= dev_addr && ((da + len) <= (dev_addr + size))) {
 			offset = da - dev_addr;
-			if (offset <= size && len <= size - offset) {
-				va = kproc->rmem[i].cpu_addr + offset;
-				return (__force void *)va;
-			}
+			va = kproc->rmem[i].cpu_addr + offset;
+			return (__force void *)va;
 		}
 	}
 
