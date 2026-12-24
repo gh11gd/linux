@@ -45,20 +45,14 @@ emit_kv() { # key =|+= value
 }
 
 global_options() {
-	if [ -f "$TRACEFS/max_graph_depth" ]; then
-		val=$(cat "$TRACEFS/max_graph_depth")
-		[ "$val" != 0 ] && emit_kv kernel.ftrace_graph_max_depth = "$val"
-	fi
-	for filter in "$TRACEFS/set_graph_function" "$TRACEFS/set_graph_notrace"; do
-		if [ ! -f "$filter" ] || ! grep -qv "^#" "$filter"; then
-			continue
-		fi
+	val=`cat $TRACEFS/max_graph_depth`
+	[ $val != 0 ] && emit_kv kernel.ftrace_graph_max_depth = $val
+	if grep -qv "^#" $TRACEFS/set_graph_function $TRACEFS/set_graph_notrace ; then
 		cat 1>&2 << EOF
 # WARN: Cannot export kernel.ftrace_graph_filter and kernel.ftrace_graph_notrace.
 # Only the expanded function list is available.
 EOF
-		break
-	done
+	fi
 }
 
 kprobe_event_options() {
@@ -91,12 +85,14 @@ synth_event_options() {
 }
 
 # Variables resolver
+DEFINED_VARS=
+UNRESOLVED_EVENTS=
 
 defined_vars() { # event-dir
-	grep "^hist" $1/trigger | sed 's/ if .*//' | grep -o ':[a-zA-Z0-9_]*='
+	grep "^hist" $1/trigger | grep -o ':[a-zA-Z0-9]*='
 }
 referred_vars() {
-	grep "^hist" $1/trigger | sed 's/ if .*//' | grep -o '$[a-zA-Z0-9_]*'
+	grep "^hist" $1/trigger | grep -o '$[a-zA-Z0-9]*'
 }
 
 event_is_enabled() { # enable-file
@@ -120,35 +116,8 @@ per_event_options() { # event-dir
 		done
 		DEFINED_VARS="$DEFINED_VARS "`defined_vars $evdir`
 	fi
-	grep -v "^#" $evdir/trigger |
-		sed -e '/^hist:.* \[paused\]$/s/^hist:/hist:pause:/' \
-			-e 's/ \[active\]$//' -e 's/ \[paused\]$//' |
-		while IFS= read -r action; do
-		action_cmd=${action%% *}
-		action_rest=${action#"$action_cmd"}
-		case "$action_cmd" in
-		hist:*) ;;
-		*:unlimited)
-			action="${action_cmd%:unlimited}$action_rest";;
-		*:count=*)
-			action="${action_cmd%:count=*}:${action_cmd##*:count=}$action_rest";;
-		esac
-		case "$action" in
-		*\'*)
-			case "$action" in
-			*\"*)
-				case "$action" in
-				*[,\;\#\}]*)
-					cat 1>&2 << EOF
-# WARN: $PREFIX.event.$group.$event.actions cannot be quoted for bootconfig. Skip it.
-EOF
-					continue;;
-				esac;;
-			*) action="\"$action\"";;
-			esac;;
-		*) action="'$action'";;
-		esac
-		emit_kv $PREFIX.event.$group.$event.actions += "$action"
+	grep -v "^#" $evdir/trigger | while read action active; do
+		emit_kv $PREFIX.event.$group.$event.actions += \'$action\'
 	done
 
 	if [ $GROUP_ENABLED -eq 0 ] && event_is_enabled $evdir/enable; then
@@ -156,19 +125,6 @@ EOF
 	fi
 	val=`cat $evdir/filter`
 	if [ "$val" != "none" ]; then
-		case "$val" in
-		*[,\;\#\}]*)
-			case "$val" in
-			*\"*\'*|*\'*\"*)
-				cat 1>&2 << EOF
-# WARN: $PREFIX.event.$group.$event.filter cannot be quoted for bootconfig. Skip it.
-EOF
-				return;;
-			*\"*) val="'$val'";;
-			*) val="\"$val\"";;
-			esac
-			;;
-		esac
 		emit_kv $PREFIX.event.$group.$event.filter = "$val"
 	fi
 }
@@ -179,19 +135,12 @@ retry_unresolved() {
 	for evdir in $unresolved; do
 		event=${evdir##*/}
 		group=${evdir%/*}; group=${group##*/}
-		GROUP_ENABLED=$ALL_ENABLED
-		if [ "$ALL_ENABLED" -eq 0 ] &&
-		   event_is_enabled "$INSTANCE/events/$group/enable"; then
-			GROUP_ENABLED=1
-		fi
 		per_event_options $evdir
 	done
 }
 
 event_options() {
 	# PREFIX and INSTANCE must be set
-	DEFINED_VARS=
-	UNRESOLVED_EVENTS=
 	if [ $PREFIX = "ftrace" ]; then
 		# define the dynamic events
 		kprobe_event_options
@@ -215,10 +164,10 @@ event_options() {
 			per_event_options $INSTANCE/events/$group/$event
 		done
 	done
-	while [ "$UNRESOLVED_EVENTS" ]; do
-		prev_unresolved=$UNRESOLVED_EVENTS
+	retry=0
+	while [ $retry -lt 3 ]; do
 		retry_unresolved
-		[ "$prev_unresolved" = "$UNRESOLVED_EVENTS" ] && break
+		retry=$((retry + 1))
 	done
 	if [ "$UNRESOLVED_EVENTS" ]; then
 		cat 1>&2 << EOF
@@ -290,7 +239,7 @@ instance_options() { # [instance-name]
 	fi
 	val=`cat $INSTANCE/tracing_cpumask`
 	if [ `echo $val | sed -e s/f//g`x != x ]; then
-		emit_kv $PREFIX.cpumask = "\"$val\""
+		emit_kv $PREFIX.cpumask = $val
 	fi
 	val=`cat $INSTANCE/tracing_on`
 	if [ "$val" = "0" ]; then
