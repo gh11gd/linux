@@ -376,8 +376,7 @@ static enum print_line_t print_synth_event(struct trace_iterator *iter,
 				union trace_synth_field *data = &entry->fields[n_u64];
 
 				trace_seq_printf(s, print_fmt, se->fields[i]->name,
-						 data->as_dynamic.len ?
-						 (char *)entry + data->as_dynamic.offset : "",
+						 (char *)entry + data->as_dynamic.offset,
 						 i == se->n_fields - 1 ? "" : " ");
 				n_u64++;
 			} else {
@@ -425,31 +424,11 @@ static struct trace_event_functions synth_event_funcs = {
 	.trace		= print_synth_event
 };
 
-static __always_inline unsigned int synth_stack_size(const long *stack)
-{
-	unsigned long n_entries;
-
-	if (!stack)
-		return 0;
-
-	n_entries = min_t(unsigned long,
-			  READ_ONCE(*(const unsigned long *)stack),
-			  HIST_STACKTRACE_DEPTH);
-	return (n_entries + 1) * sizeof(unsigned long);
-}
-
-static __always_inline unsigned int synth_dyn_budget(unsigned int maxlen,
-						     unsigned int rem_strings)
-{
-	return maxlen > rem_strings ? maxlen - rem_strings : 0;
-}
-
 static unsigned int trace_string(struct synth_trace_event *entry,
 				 struct synth_event *event,
 				 char *str_val,
 				 bool is_dynamic,
 				 unsigned int data_size,
-				 unsigned int maxlen,
 				 unsigned int *n_u64)
 {
 	unsigned int len = 0;
@@ -458,20 +437,12 @@ static unsigned int trace_string(struct synth_trace_event *entry,
 
 	if (is_dynamic) {
 		union trace_synth_field *data = &entry->fields[*n_u64];
-		unsigned int offset;
 
-		offset = struct_size(entry, fields, event->n_u64) + data_size;
-		data->as_dynamic.offset = offset;
-		data->as_dynamic.len = min_t(unsigned int, maxlen, MAX_STRING_SIZE);
+		len = fetch_store_strlen((unsigned long)str_val);
+		data->as_dynamic.offset = struct_size(entry, fields, event->n_u64) + data_size;
+		data->as_dynamic.len = len;
 
-		ret = fetch_store_string((unsigned long)str_val, data, entry);
-		if (ret > 0) {
-			len = ret;
-		} else if (maxlen) {
-			*((char *)entry + offset) = '\0';
-			data->as_dynamic.len = 1;
-			len = 1;
-		}
+		ret = fetch_store_string((unsigned long)str_val, &entry->fields[*n_u64], entry);
 
 		(*n_u64)++;
 	} else {
@@ -497,7 +468,6 @@ static unsigned int trace_stack(struct synth_trace_event *entry,
 				 struct synth_event *event,
 				 long *stack,
 				 unsigned int data_size,
-				 unsigned int maxlen,
 				 unsigned int *n_u64)
 {
 	union trace_synth_field *data = &entry->fields[*n_u64];
@@ -508,18 +478,16 @@ static unsigned int trace_stack(struct synth_trace_event *entry,
 	data_offset = struct_size(entry, fields, event->n_u64);
 	data_offset += data_size;
 
-	len = min_t(unsigned int, synth_stack_size(stack),
-		    rounddown(maxlen, sizeof(long)));
+	for (len = 0; len < HIST_STACKTRACE_DEPTH; len++) {
+		if (!stack[len])
+			break;
+	}
+
+	len *= sizeof(long);
 
 	/* Find the dynamic section to copy the stack into. */
 	data_loc = (void *)entry + data_offset;
-	if (len) {
-		unsigned long n_entries = len / sizeof(long) - 1;
-
-		memcpy(data_loc, &n_entries, sizeof(n_entries));
-		memcpy(data_loc + sizeof(n_entries), stack + 1,
-		       len - sizeof(n_entries));
-	}
+	memcpy(data_loc, stack, len);
 
 	/* Fill in the field that holds the offset/len combo */
 
@@ -548,10 +516,13 @@ static __always_inline int get_field_size(struct synth_event *event,
 		val_idx = var_ref_idx[field_pos];
 		str_val = (char *)(long)var_ref_vals[val_idx];
 
-		if (event->dynamic_fields[i]->is_stack)
-			len = synth_stack_size((const long *)str_val);
-		else
-			len = max(fetch_store_strlen((unsigned long)str_val), 1);
+		if (event->dynamic_fields[i]->is_stack) {
+			/* reserve one extra element for size */
+			len = *((unsigned long *)str_val) + 1;
+			len *= sizeof(unsigned long);
+		} else {
+			len = fetch_store_strlen((unsigned long)str_val);
+		}
 
 		fields_size += len;
 	}
@@ -561,39 +532,28 @@ static __always_inline int get_field_size(struct synth_event *event,
 static __always_inline void write_synth_entry(struct synth_event *event,
 					      struct synth_trace_event *entry,
 					      u64 *var_ref_vals,
-					      unsigned int *var_ref_idx,
-					      unsigned int fields_size)
+					      unsigned int *var_ref_idx)
 {
-	unsigned int fixed_size = event->n_u64 * sizeof(u64);
-	unsigned int maxlen = fields_size > fixed_size ? fields_size - fixed_size : 0;
-	unsigned int rem_strings = event->n_dynamic_strings;
-	unsigned int data_size = 0;
-	unsigned int len;
+	int data_size = 0;
 	int i, n_u64;
 	int val_idx;
+	int len;
 
 	for (i = 0, n_u64 = 0; i < event->n_fields; i++) {
 		val_idx = var_ref_idx[i];
 		if (event->fields[i]->is_string) {
 			char *str_val = (char *)(long)var_ref_vals[val_idx];
-			unsigned int str_max = 0;
-
-			if (event->fields[i]->is_dynamic)
-				str_max = synth_dyn_budget(maxlen, --rem_strings);
 
 			len = trace_string(entry, event, str_val,
 					   event->fields[i]->is_dynamic,
-					   data_size, str_max, &n_u64);
+					   data_size, &n_u64);
 			data_size += len; /* only dynamic string increments */
-			maxlen -= len;
 		} else if (event->fields[i]->is_stack) {
 			long *stack = (long *)(long)var_ref_vals[val_idx];
 
-			len = trace_stack(entry, event, stack, data_size,
-					  synth_dyn_budget(maxlen, rem_strings),
-					  &n_u64);
+			len = trace_stack(entry, event, stack,
+					   data_size, &n_u64);
 			data_size += len;
-			maxlen -= len;
 		} else {
 			struct synth_field *field = event->fields[i];
 			u64 val = var_ref_vals[val_idx];
@@ -650,7 +610,7 @@ static void trace_event_raw_event_synth(void *__data,
 	if (!entry)
 		return;
 
-	write_synth_entry(event, entry, var_ref_vals, var_ref_idx, fields_size);
+	write_synth_entry(event, entry, var_ref_vals, var_ref_idx);
 
 	trace_event_buffer_commit(&fbuffer);
 }
@@ -685,7 +645,7 @@ static void perf_event_raw_event_synth(void *__data,
 	if (unlikely(!entry))
 		return;
 
-	write_synth_entry(event, entry, var_ref_vals, var_ref_idx, fields_size);
+	write_synth_entry(event, entry, var_ref_vals, var_ref_idx);
 
 	perf_fetch_caller_regs(regs);
 
@@ -1112,13 +1072,9 @@ static struct synth_event *alloc_synth_event(const char *name, int n_fields,
 		goto out;
 	}
 
-	for (i = 0; i < n_fields; i++) {
-		if (fields[i]->is_dynamic) {
+	for (i = 0; i < n_fields; i++)
+		if (fields[i]->is_dynamic)
 			n_dynamic_fields++;
-			if (fields[i]->is_string)
-				event->n_dynamic_strings++;
-		}
-	}
 
 	if (n_dynamic_fields) {
 		event->dynamic_fields = kzalloc_objs(*event->dynamic_fields,
@@ -1864,7 +1820,7 @@ __synth_event_trace_end(struct synth_event_trace_state *trace_state)
  */
 int synth_event_trace(struct trace_event_file *file, unsigned int n_vals, ...)
 {
-	unsigned int i, n_u64, len, maxlen, rem_strings, data_size = 0;
+	unsigned int i, n_u64, len, data_size = 0;
 	struct synth_event_trace_state state;
 	va_list args;
 	int ret;
@@ -1882,13 +1838,12 @@ int synth_event_trace(struct trace_event_file *file, unsigned int n_vals, ...)
 		for (i = 0; i < state.event->n_fields; i++) {
 			u64 val = va_arg(args, u64);
 
-			if (state.event->fields[i]->is_stack) {
-				va_end(args);
-				return -ENOTSUPP;
-			}
 			if (state.event->fields[i]->is_string &&
-			    state.event->fields[i]->is_dynamic)
-				data_size += max(fetch_store_strlen((unsigned long)val), 1);
+			    state.event->fields[i]->is_dynamic) {
+				char *str_val = (char *)(long)val;
+
+				data_size += strlen(str_val) + 1;
+			}
 		}
 
 		va_end(args);
@@ -1903,8 +1858,6 @@ int synth_event_trace(struct trace_event_file *file, unsigned int n_vals, ...)
 		goto out;
 	}
 
-	maxlen = data_size;
-	rem_strings = state.event->n_dynamic_strings;
 	data_size = 0;
 
 	va_start(args, n_vals);
@@ -1915,16 +1868,11 @@ int synth_event_trace(struct trace_event_file *file, unsigned int n_vals, ...)
 
 		if (state.event->fields[i]->is_string) {
 			char *str_val = (char *)(long)val;
-			unsigned int str_max = 0;
-
-			if (state.event->fields[i]->is_dynamic)
-				str_max = synth_dyn_budget(maxlen, --rem_strings);
 
 			len = trace_string(state.entry, state.event, str_val,
 					   state.event->fields[i]->is_dynamic,
-					   data_size, str_max, &n_u64);
+					   data_size, &n_u64);
 			data_size += len; /* only dynamic string increments */
-			maxlen -= len;
 		} else {
 			struct synth_field *field = state.event->fields[i];
 
@@ -1977,7 +1925,7 @@ EXPORT_SYMBOL_GPL(synth_event_trace);
 int synth_event_trace_array(struct trace_event_file *file, u64 *vals,
 			    unsigned int n_vals)
 {
-	unsigned int i, n_u64, field_pos, len, maxlen, rem_strings, data_size = 0;
+	unsigned int i, n_u64, field_pos, len, data_size = 0;
 	struct synth_event_trace_state state;
 	char *str_val;
 	int ret;
@@ -1991,12 +1939,10 @@ int synth_event_trace_array(struct trace_event_file *file, u64 *vals,
 
 	if (state.event->n_dynamic_fields) {
 		for (i = 0; i < state.event->n_dynamic_fields; i++) {
-			if (state.event->dynamic_fields[i]->is_stack)
-				return -ENOTSUPP;
-
 			field_pos = state.event->dynamic_fields[i]->field_pos;
 			str_val = (char *)(long)vals[field_pos];
-			data_size += max(fetch_store_strlen((unsigned long)str_val), 1);
+			len = strlen(str_val) + 1;
+			data_size += len;
 		}
 	}
 
@@ -2009,23 +1955,16 @@ int synth_event_trace_array(struct trace_event_file *file, u64 *vals,
 		goto out;
 	}
 
-	maxlen = data_size;
-	rem_strings = state.event->n_dynamic_strings;
 	data_size = 0;
 
 	for (i = 0, n_u64 = 0; i < state.event->n_fields; i++) {
 		if (state.event->fields[i]->is_string) {
 			char *str_val = (char *)(long)vals[i];
-			unsigned int str_max = 0;
-
-			if (state.event->fields[i]->is_dynamic)
-				str_max = synth_dyn_budget(maxlen, --rem_strings);
 
 			len = trace_string(state.entry, state.event, str_val,
 					   state.event->fields[i]->is_dynamic,
-					   data_size, str_max, &n_u64);
+					   data_size, &n_u64);
 			data_size += len; /* only dynamic string increments */
-			maxlen -= len;
 		} else {
 			struct synth_field *field = state.event->fields[i];
 			u64 val = vals[i];

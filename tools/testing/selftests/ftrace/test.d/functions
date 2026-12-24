@@ -193,11 +193,9 @@ FUNCTION_FORK=`(if grep '\bkernel_clone\b' /proc/kallsyms > /dev/null; then
                 echo kernel_clone; else echo '_do_fork'; fi)`
 
 # Since probe event command may include backslash, explicitly use printf "%s"
-# to NOT interpret it. Multiple '^' markers may be specified when older and
-# newer kernels report different error positions; matching any one succeeds.
+# to NOT interpret it.
 ftrace_errlog_check() { # err-prefix command-with-error-pos-by-^ command-file
-    local command rest head pos N
-
+    pos=$(printf "%s" "${2%^*}" | wc -c) # error position
     command=$(printf "%s" "$2" | tr -d ^)
     echo "Test command: $command"
     echo > error_log
@@ -205,21 +203,7 @@ ftrace_errlog_check() { # err-prefix command-with-error-pos-by-^ command-file
     grep "$1: error:" -A 3 error_log
     N=$(tail -n 1 error_log | wc -c)
     # "  Command: " and "^\n" => 13
-
-    rest="$2"
-    pos=0
-    while true; do
-        case "$rest" in
-            *^*) ;;
-            *) return 1 ;;
-        esac
-        head=${rest%%^*}
-        rest=${rest#*^}
-        pos=$((pos + ${#head}))
-        if [ $((13 + pos)) -eq "$N" ]; then
-            return 0
-        fi
-    done
+    test $(expr 13 + $pos) -eq $N
 }
 
 # Helper to get the tracefs mount point

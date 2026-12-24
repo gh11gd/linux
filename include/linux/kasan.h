@@ -3,7 +3,6 @@
 #define _LINUX_KASAN_H
 
 #include <linux/bug.h>
-#include <linux/instruction_pointer.h>
 #include <linux/kasan-enabled.h>
 #include <linux/kasan-tags.h>
 #include <linux/kernel.h>

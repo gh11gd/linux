@@ -38,11 +38,9 @@ struct drop_reason_list {
 	size_t n_reasons;
 };
 
-const char *drop_reason_lookup(unsigned long long value);
-
-#ifdef CONFIG_TRACEPOINTS
-void drop_reason_show(struct seq_file *m);
-#endif
+/* Note: due to dynamic registrations, access must be under RCU */
+extern const struct drop_reason_list __rcu *
+drop_reasons_by_subsys[SKB_DROP_REASON_SUBSYS_NUM];
 
 void drop_reasons_register_subsys(enum skb_drop_reason_subsys subsys,
 				  const struct drop_reason_list *list);
