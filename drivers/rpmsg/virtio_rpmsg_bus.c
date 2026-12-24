@@ -91,7 +91,6 @@ struct rpmsg_hdr {
 	u8 data[];
 } __packed;
 
-#define MAX_RPMSG_BUF_SIZE	(sizeof(struct rpmsg_hdr) + U16_MAX)
 
 /**
  * struct virtio_rpmsg_channel - rpmsg channel descriptor
@@ -677,7 +676,7 @@ static int rpmsg_recv_single(struct virtproc_info *vrp, struct device *dev,
 	 * the reported payload length.
 	 */
 	if (len > vrp->rx_buf_size ||
-	    sizeof(struct rpmsg_hdr) + msg_len > len) {
+	    msg_len > (len - sizeof(struct rpmsg_hdr))) {
 		dev_warn(dev, "inbound msg too big: (%d, %d)\n", len, msg_len);
 		return -EINVAL;
 	}
@@ -816,7 +815,7 @@ static void rpmsg_virtio_del_ctrl_dev(struct rpmsg_device *rpdev_ctrl)
 static int rpmsg_virtio_get_buf_size(struct virtproc_info *vrp)
 {
 	struct virtio_device *vdev;
-	u16 version;
+	u8 version;
 	u16 size;
 
 	vdev = vrp->vdev;
@@ -852,14 +851,9 @@ static int rpmsg_virtio_get_buf_size(struct virtproc_info *vrp)
 		virtio_cread(vdev, struct virtio_rpmsg_config,
 			     rxbuf_size, &vrp->tx_buf_size);
 
-		/*
-		 * The buffers must hold at least the rpmsg header, and at most
-		 * the header and the largest payload its 16-bit len describes.
-		 */
+		/* The buffers must hold at least the rpmsg header */
 		if (vrp->rx_buf_size < sizeof(struct rpmsg_hdr) ||
-		    vrp->tx_buf_size < sizeof(struct rpmsg_hdr) ||
-		    vrp->rx_buf_size > MAX_RPMSG_BUF_SIZE ||
-		    vrp->tx_buf_size > MAX_RPMSG_BUF_SIZE) {
+		    vrp->tx_buf_size < sizeof(struct rpmsg_hdr)) {
 			dev_err(&vdev->dev,
 				"bad vdev config: rx buf sz = %u, tx buf sz = %u\n",
 				vrp->rx_buf_size, vrp->tx_buf_size);
