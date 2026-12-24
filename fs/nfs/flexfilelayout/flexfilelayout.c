@@ -61,7 +61,7 @@ ff_layout_alloc_layout_hdr(struct inode *inode, gfp_t gfp_flags)
 		pnfs_init_ds_commit_info(&ffl->commit_info);
 		INIT_LIST_HEAD(&ffl->error_list);
 		INIT_LIST_HEAD(&ffl->mirrors);
-		atomic64_set(&ffl->last_report_time, ktime_get());
+		ffl->last_report_time = ktime_get();
 		ffl->commit_info.ops = &ff_layout_commit_ops;
 		return &ffl->generic_hdr;
 	} else
@@ -281,6 +281,7 @@ static struct nfs4_ff_layout_mirror *ff_layout_alloc_mirror(u32 dss_count,
 	if (mirror == NULL)
 		return NULL;
 
+	spin_lock_init(&mirror->lock);
 	refcount_set(&mirror->ref, 1);
 	INIT_LIST_HEAD(&mirror->mirrors);
 
@@ -293,11 +294,8 @@ static struct nfs4_ff_layout_mirror *ff_layout_alloc_mirror(u32 dss_count,
 		return NULL;
 	}
 
-	for (u32 dss_id = 0; dss_id < mirror->dss_count; dss_id++) {
-		spin_lock_init(&mirror->dss[dss_id].read_stat.lock);
-		spin_lock_init(&mirror->dss[dss_id].write_stat.lock);
+	for (u32 dss_id = 0; dss_id < mirror->dss_count; dss_id++)
 		nfs_localio_file_init(&mirror->dss[dss_id].nfl);
-	}
 
 	return mirror;
 }
@@ -717,92 +715,78 @@ static u32 calc_dss_id_from_commit(struct pnfs_layout_segment *lseg,
 }
 
 static void
-nfs4_ff_start_busy_timer(struct nfs4_ff_layoutstat *layoutstat, ktime_t now)
+nfs4_ff_start_busy_timer(struct nfs4_ff_busy_timer *timer, ktime_t now)
 {
 	/* first IO request? */
-	if (++layoutstat->ops_in_flight == 1)
-		layoutstat->busy_start_time = now;
+	if (atomic_inc_return(&timer->n_ops) == 1) {
+		timer->start_time = now;
+	}
 }
 
 static ktime_t
-nfs4_ff_end_busy_timer(struct nfs4_ff_layoutstat *layoutstat, ktime_t now)
+nfs4_ff_end_busy_timer(struct nfs4_ff_busy_timer *timer, ktime_t now)
 {
 	ktime_t start;
 
-	WARN_ON_ONCE(--layoutstat->ops_in_flight < 0);
+	if (atomic_dec_return(&timer->n_ops) < 0)
+		WARN_ON_ONCE(1);
 
-	start = layoutstat->busy_start_time;
-	layoutstat->busy_start_time = now;
+	start = timer->start_time;
+	timer->start_time = now;
 	return ktime_sub(now, start);
 }
 
-/* ffl_duration runs from the stripe's first I/O: publish start_time once. */
-static void
-nfs4_ff_layoutstat_set_start_time(struct nfs4_ff_layout_ds_stripe *dss_info,
-				  ktime_t now)
-{
-	s64 unset = 0;
-
-	if (!atomic64_read(&dss_info->start_time))
-		atomic64_try_cmpxchg(&dss_info->start_time, &unset, now);
-}
-
-/* Account for an I/O about to be sent to this stripe. */
-static void
-nfs4_ff_layoutstat_start_io(struct nfs4_ff_layoutstat *layoutstat,
-			    __u64 requested, ktime_t now)
-{
-	lockdep_assert_held(&layoutstat->lock);
-
-	nfs4_ff_start_busy_timer(layoutstat, now);
-	layoutstat->io_stat.bytes_requested += requested;
-}
-
-/*
- * Is a LAYOUTSTATS report due?  Called outside the statistics locks, which
- * protect none of this.  last_report_time is shared by every mirror and
- * stripe of the layout: the cmpxchg winner reports.
- */
 static bool
-nfs4_ff_layoutstat_report_due(struct nfs4_ff_layout_ds_stripe *dss_info,
-			      ktime_t now)
+nfs4_ff_layoutstat_start_io(struct nfs4_ff_layout_mirror *mirror,
+			    u32 dss_id,
+			    struct nfs4_ff_layoutstat *layoutstat,
+			    ktime_t now)
 {
-	struct nfs4_ff_layout_mirror *mirror = dss_info->mirror;
-	struct nfs4_flexfile_layout *ffl = FF_LAYOUT_FROM_HDR(mirror->layout);
 	s64 report_interval = FF_LAYOUTSTATS_REPORT_INTERVAL;
-	s64 last_report;
+	struct nfs4_flexfile_layout *ffl = FF_LAYOUT_FROM_HDR(mirror->layout);
 
+	nfs4_ff_start_busy_timer(&layoutstat->busy_timer, now);
+	if (!mirror->dss[dss_id].start_time)
+		mirror->dss[dss_id].start_time = now;
 	if (mirror->report_interval != 0)
 		report_interval = (s64)mirror->report_interval * 1000LL;
 	else if (layoutstats_timer != 0)
 		report_interval = (s64)layoutstats_timer * 1000LL;
+	if (ktime_to_ms(ktime_sub(now, ffl->last_report_time)) >=
+			report_interval) {
+		ffl->last_report_time = now;
+		return true;
+	}
 
-	last_report = atomic64_read(&ffl->last_report_time);
-	if (ktime_to_ms(ktime_sub(now, last_report)) < report_interval)
-		return false;
-
-	return atomic64_try_cmpxchg(&ffl->last_report_time, &last_report, now);
+	return false;
 }
 
-/* Account for an I/O that has completed on this stripe. */
 static void
-nfs4_ff_layoutstat_end_io(struct nfs4_ff_layoutstat *layoutstat,
-			  __u64 requested,
-			  __u64 completed,
-			  ktime_t time_completed,
-			  ktime_t time_started)
+nfs4_ff_layout_stat_io_update_requested(struct nfs4_ff_layoutstat *layoutstat,
+		__u64 requested)
+{
+	struct nfs4_ff_io_stat *iostat = &layoutstat->io_stat;
+
+	iostat->ops_requested++;
+	iostat->bytes_requested += requested;
+}
+
+static void
+nfs4_ff_layout_stat_io_update_completed(struct nfs4_ff_layoutstat *layoutstat,
+		__u64 requested,
+		__u64 completed,
+		ktime_t time_completed,
+		ktime_t time_started)
 {
 	struct nfs4_ff_io_stat *iostat = &layoutstat->io_stat;
 	ktime_t completion_time = ktime_sub(time_completed, time_started);
 	ktime_t timer;
 
-	lockdep_assert_held(&layoutstat->lock);
-
 	iostat->ops_completed++;
 	iostat->bytes_completed += completed;
 	iostat->bytes_not_delivered += requested - completed;
 
-	timer = nfs4_ff_end_busy_timer(layoutstat, time_completed);
+	timer = nfs4_ff_end_busy_timer(&layoutstat->busy_timer, time_completed);
 	iostat->total_busy_time =
 			ktime_add(iostat->total_busy_time, timer);
 	iostat->aggregate_completion_time =
@@ -816,16 +800,16 @@ nfs4_ff_layout_stat_io_start_read(struct inode *inode,
 		u32 dss_id,
 		__u64 requested, ktime_t now)
 {
-	struct nfs4_ff_layout_ds_stripe *dss_info = &mirror->dss[dss_id];
 	bool report;
 
-	spin_lock(&dss_info->read_stat.lock);
-	nfs4_ff_layoutstat_start_io(&dss_info->read_stat, requested, now);
-	spin_unlock(&dss_info->read_stat.lock);
+	spin_lock(&mirror->lock);
+	report = nfs4_ff_layoutstat_start_io(
+		mirror, dss_id, &mirror->dss[dss_id].read_stat, now);
+	nfs4_ff_layout_stat_io_update_requested(
+		&mirror->dss[dss_id].read_stat, requested);
 	set_bit(NFS4_FF_MIRROR_STAT_AVAIL, &mirror->flags);
+	spin_unlock(&mirror->lock);
 
-	nfs4_ff_layoutstat_set_start_time(dss_info, now);
-	report = nfs4_ff_layoutstat_report_due(dss_info, now);
 	if (report)
 		pnfs_report_layoutstat(inode, nfs_io_gfp_mask());
 }
@@ -837,14 +821,12 @@ nfs4_ff_layout_stat_io_end_read(struct rpc_task *task,
 		__u64 requested,
 		__u64 completed)
 {
-	struct nfs4_ff_layout_ds_stripe *dss_info = &mirror->dss[dss_id];
-
-	spin_lock(&dss_info->read_stat.lock);
-	nfs4_ff_layoutstat_end_io(&dss_info->read_stat,
-				  requested, completed,
-				  ktime_get(), task->tk_start);
-	spin_unlock(&dss_info->read_stat.lock);
+	spin_lock(&mirror->lock);
+	nfs4_ff_layout_stat_io_update_completed(&mirror->dss[dss_id].read_stat,
+			requested, completed,
+			ktime_get(), task->tk_start);
 	set_bit(NFS4_FF_MIRROR_STAT_AVAIL, &mirror->flags);
+	spin_unlock(&mirror->lock);
 }
 
 static void
@@ -853,16 +835,20 @@ nfs4_ff_layout_stat_io_start_write(struct inode *inode,
 		u32 dss_id,
 		__u64 requested, ktime_t now)
 {
-	struct nfs4_ff_layout_ds_stripe *dss_info = &mirror->dss[dss_id];
 	bool report;
 
-	spin_lock(&dss_info->write_stat.lock);
-	nfs4_ff_layoutstat_start_io(&dss_info->write_stat, requested, now);
-	spin_unlock(&dss_info->write_stat.lock);
+	spin_lock(&mirror->lock);
+	report = nfs4_ff_layoutstat_start_io(
+		mirror,
+		dss_id,
+		&mirror->dss[dss_id].write_stat,
+		now);
+	nfs4_ff_layout_stat_io_update_requested(
+		&mirror->dss[dss_id].write_stat,
+		requested);
 	set_bit(NFS4_FF_MIRROR_STAT_AVAIL, &mirror->flags);
+	spin_unlock(&mirror->lock);
 
-	nfs4_ff_layoutstat_set_start_time(dss_info, now);
-	report = nfs4_ff_layoutstat_report_due(dss_info, now);
 	if (report)
 		pnfs_report_layoutstat(inode, nfs_io_gfp_mask());
 }
@@ -875,17 +861,14 @@ nfs4_ff_layout_stat_io_end_write(struct rpc_task *task,
 		__u64 completed,
 		enum nfs3_stable_how committed)
 {
-	struct nfs4_ff_layout_ds_stripe *dss_info = &mirror->dss[dss_id];
-
 	if (committed == NFS_UNSTABLE)
 		requested = completed = 0;
 
-	spin_lock(&dss_info->write_stat.lock);
-	nfs4_ff_layoutstat_end_io(&dss_info->write_stat,
-				  requested, completed,
-				  ktime_get(), task->tk_start);
-	spin_unlock(&dss_info->write_stat.lock);
+	spin_lock(&mirror->lock);
+	nfs4_ff_layout_stat_io_update_completed(&mirror->dss[dss_id].write_stat,
+			requested, completed, ktime_get(), task->tk_start);
 	set_bit(NFS4_FF_MIRROR_STAT_AVAIL, &mirror->flags);
+	spin_unlock(&mirror->lock);
 }
 
 static struct nfs4_ff_layout_ds *
@@ -1192,15 +1175,7 @@ retry:
 		ds = nfs4_ff_layout_prepare_ds(pgio->pg_lseg, mirror,
 					       mirror_ds, dss_id, OP_WRITE);
 		if (IS_ERR(ds)) {
-			int err = PTR_ERR(ds);
-
 			nfs4_ff_layout_put_deviceid(mirror_ds);
-			/* A signal interrupted the connect */
-			if (err == -ERESTARTSYS || err == -EINTR) {
-				pnfs_generic_pg_cleanup(pgio);
-				pgio->pg_error = err;
-				return;
-			}
 			if (!ff_layout_no_fallback_to_mds(pgio->pg_lseg))
 				goto out_mds;
 			pnfs_generic_pg_cleanup(pgio);
@@ -1236,10 +1211,6 @@ static unsigned int
 ff_layout_pg_get_mirror_count_write(struct nfs_pageio_descriptor *pgio,
 				    struct nfs_page *req)
 {
-	struct inode *inode = pgio->pg_inode;
-	struct pnfs_layout_hdr *lo;
-	bool no_fallback;
-
 	if (!pgio->pg_lseg) {
 		pgio->pg_lseg =
 			pnfs_update_layout(pgio->pg_inode, nfs_req_openctx(req),
@@ -1258,13 +1229,8 @@ ff_layout_pg_get_mirror_count_write(struct nfs_pageio_descriptor *pgio,
 			0, NFS4_MAX_UINT64, IOMODE_RW,
 			NFS_I(pgio->pg_inode)->layout,
 			pgio->pg_lseg);
-
-	/* No lseg pins the layout hdr, and it is detached under i_lock */
-	spin_lock(&inode->i_lock);
-	lo = NFS_I(inode)->layout;
-	no_fallback = lo && ff_layout_hdr_no_fallback_to_mds(lo);
-	spin_unlock(&inode->i_lock);
-	if (no_fallback) {
+	if (NFS_I(pgio->pg_inode)->layout &&
+	    ff_layout_hdr_no_fallback_to_mds(NFS_I(pgio->pg_inode)->layout)) {
 		/*
 		 * FF_FLAGS_NO_IO_THRU_MDS: no current lseg but the server's
 		 * policy forbids MDS fallback.  Surface -EAGAIN so writeback
@@ -1347,31 +1313,12 @@ static void ff_layout_reset_write(struct nfs_pgio_header *hdr, bool retry_pnfs)
 	}
 }
 
-static bool ff_layout_read_aborted_locally(const struct nfs_pgio_header *hdr)
-{
-	const struct rpc_task *task = &hdr->task;
-
-	return task->tk_status == -ECANCELED ||
-	       (task->tk_status == -EAGAIN &&
-		!RPC_WAS_SENT(task) &&
-		!pnfs_is_valid_lseg(hdr->lseg));
-}
-
 static void ff_layout_resend_pnfs_read(struct nfs_pgio_header *hdr)
 {
 	u32 idx = hdr->pgio_mirror_idx + 1;
 	u32 new_idx = 0;
 	u32 dss_id = 0;
 	struct nfs4_ff_layout_ds *mirror_ds;
-
-	/*
-	 * A local abort is no evidence against the DS, so skip DS failover
-	 * and don't request another layout return.
-	 */
-	if (ff_layout_read_aborted_locally(hdr)) {
-		pnfs_read_resend_pnfs(hdr, hdr->pgio_mirror_idx);
-		return;
-	}
 
 	mirror_ds = ff_layout_choose_any_ds_for_read(hdr->lseg, idx, &new_idx,
 						     hdr->args.offset, &dss_id);
@@ -1406,13 +1353,6 @@ static void ff_layout_reset_read(struct nfs_pgio_header *hdr)
 				hdr->lseg);
 		task->tk_status = pnfs_read_done_resend_to_mds(hdr);
 	}
-}
-
-/* LOCALIO completes I/O without ever running the rpc_task */
-static void ff_layout_rpc_delay(struct rpc_task *task, unsigned long delay)
-{
-	if (RPC_IS_ACTIVATED(task))
-		rpc_delay(task, delay);
 }
 
 static int ff_layout_async_handle_error_v4(struct rpc_task *task,
@@ -1452,7 +1392,7 @@ static int ff_layout_async_handle_error_v4(struct rpc_task *task,
 		nfs_inc_stats(lseg->pls_layout->plh_inode, NFSIOS_DELAY);
 		fallthrough;
 	case NFS4ERR_GRACE:
-		ff_layout_rpc_delay(task, FF_LAYOUT_POLL_RETRY_MAX);
+		rpc_delay(task, FF_LAYOUT_POLL_RETRY_MAX);
 		goto out_retry;
 	case NFS4ERR_RETRY_UNCACHED_REP:
 		goto out_retry;
@@ -1596,7 +1536,7 @@ out_reset_to_pnfs:
 out_retry:
 	task->tk_status = 0;
 	rpc_restart_call_prepare(task);
-	ff_layout_rpc_delay(task, NFS_JUKEBOX_RETRY_TIME);
+	rpc_delay(task, NFS_JUKEBOX_RETRY_TIME);
 	return -EAGAIN;
 }
 
@@ -2031,11 +1971,6 @@ static int ff_layout_commit_done_cb(struct rpc_task *task,
 		pnfs_generic_prepare_to_resend_writes(data);
 		return -EAGAIN;
 	case -EAGAIN:
-		/* A LOCALIO commit can't be restarted */
-		if (!RPC_IS_ACTIVATED(task)) {
-			pnfs_generic_prepare_to_resend_writes(data);
-			return -EAGAIN;
-		}
 		rpc_restart_call_prepare(task);
 		return -EAGAIN;
 	case -NFS4ERR_FATAL_IOERROR:
@@ -3113,13 +3048,12 @@ ff_layout_encode_nfstime(struct xdr_stream *xdr,
 
 static void
 ff_layout_encode_io_latency(struct xdr_stream *xdr,
-			    const struct nfs4_ff_layoutstat *layoutstat)
+			    struct nfs4_ff_io_stat *stat)
 {
-	const struct nfs4_ff_io_stat *stat = &layoutstat->io_stat;
 	__be32 *p;
 
 	p = xdr_reserve_space(xdr, 5 * 8);
-	p = xdr_encode_hyper(p, nfs4_ff_ops_requested(layoutstat));
+	p = xdr_encode_hyper(p, stat->ops_requested);
 	p = xdr_encode_hyper(p, stat->bytes_requested);
 	p = xdr_encode_hyper(p, stat->ops_completed);
 	p = xdr_encode_hyper(p, stat->bytes_completed);
@@ -3148,17 +3082,17 @@ ff_layout_encode_ff_layoutupdate(struct xdr_stream *xdr,
 	p = xdr_reserve_space(xdr, 4 + fh->size);
 	xdr_encode_opaque(p, fh->data, fh->size);
 	/* ff_io_latency4 read */
-	spin_lock(&dss_info->read_stat.lock);
-	ff_layout_encode_io_latency(xdr, &dss_info->read_stat);
-	spin_unlock(&dss_info->read_stat.lock);
+	spin_lock(&dss_info->mirror->lock);
+	ff_layout_encode_io_latency(xdr,
+				    &dss_info->read_stat.io_stat);
 	/* ff_io_latency4 write */
-	spin_lock(&dss_info->write_stat.lock);
-	ff_layout_encode_io_latency(xdr, &dss_info->write_stat);
-	spin_unlock(&dss_info->write_stat.lock);
+	ff_layout_encode_io_latency(xdr,
+				    &dss_info->write_stat.io_stat);
+	spin_unlock(&dss_info->mirror->lock);
 	/* nfstime4 */
 	ff_layout_encode_nfstime(xdr,
 				 ktime_sub(ktime_get(),
-					   atomic64_read(&dss_info->start_time)));
+					   dss_info->start_time));
 	/* bool */
 	p = xdr_reserve_space(xdr, 4);
 	*p = cpu_to_be32(false);
@@ -3230,18 +3164,16 @@ ff_layout_mirror_prepare_stats(struct pnfs_layout_hdr *lo,
 			       NFS4_DEVICEID4_SIZE);
 			devinfo->offset = 0;
 			devinfo->length = NFS4_MAX_UINT64;
-			spin_lock(&dss_info->read_stat.lock);
+			spin_lock(&mirror->lock);
 			devinfo->read_count =
 			    dss_info->read_stat.io_stat.ops_completed;
 			devinfo->read_bytes =
 			    dss_info->read_stat.io_stat.bytes_completed;
-			spin_unlock(&dss_info->read_stat.lock);
-			spin_lock(&dss_info->write_stat.lock);
 			devinfo->write_count =
 			    dss_info->write_stat.io_stat.ops_completed;
 			devinfo->write_bytes =
 			    dss_info->write_stat.io_stat.bytes_completed;
-			spin_unlock(&dss_info->write_stat.lock);
+			spin_unlock(&mirror->lock);
 			devinfo->layout_type = LAYOUT_FLEX_FILES;
 			devinfo->ld_private.ops = &layoutstat_ops;
 			priv->dss_info = dss_info;

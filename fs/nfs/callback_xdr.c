@@ -44,9 +44,8 @@
 
 #define NFSDBG_FACILITY NFSDBG_CALLBACK
 
-/* Internal error codes */
+/* Internal error code */
 #define NFS4ERR_RESOURCE_HDR	11050
-#define NFS4ERR_BADXDR_HDR	11051
 
 struct callback_op {
 	__be32 (*process_op)(void *, void *, struct cb_process_state *);
@@ -79,7 +78,7 @@ static __be32 decode_string(struct xdr_stream *xdr, unsigned int *len,
 
 	err = xdr_stream_decode_opaque_inline(xdr, (void **)str, maxlen);
 	if (err < 0)
-		return cpu_to_be32(NFS4ERR_BADXDR);
+		return cpu_to_be32(NFS4ERR_RESOURCE);
 	*len = err;
 	return 0;
 }
@@ -90,27 +89,35 @@ static __be32 decode_fh(struct xdr_stream *xdr, struct nfs_fh *fh)
 
 	p = xdr_inline_decode(xdr, 4);
 	if (unlikely(p == NULL))
-		return htonl(NFS4ERR_BADXDR);
+		return htonl(NFS4ERR_RESOURCE);
 	fh->size = ntohl(*p);
 	if (fh->size > NFS4_FHSIZE)
 		return htonl(NFS4ERR_BADHANDLE);
 	p = xdr_inline_decode(xdr, fh->size);
 	if (unlikely(p == NULL))
-		return htonl(NFS4ERR_BADXDR);
+		return htonl(NFS4ERR_RESOURCE);
 	memcpy_and_pad(fh->data, sizeof(fh->data), p, fh->size, 0);
 	return 0;
 }
 
-static __be32 decode_bitmap(struct xdr_stream *xdr, __u32 *bitmap,
-			    size_t bitmap_size)
+static __be32 decode_bitmap(struct xdr_stream *xdr, uint32_t *bitmap)
 {
-	ssize_t status;
+	__be32 *p;
+	unsigned int attrlen;
 
-	status = xdr_stream_decode_uint32_array(xdr, bitmap, bitmap_size);
-	if (unlikely(status == -EMSGSIZE))
-		return 0;
-	if (unlikely(status < 0))
-		return htonl(NFS4ERR_BADXDR);
+	p = xdr_inline_decode(xdr, 4);
+	if (unlikely(p == NULL))
+		return htonl(NFS4ERR_RESOURCE);
+	attrlen = ntohl(*p);
+	p = xdr_inline_decode(xdr, attrlen << 2);
+	if (unlikely(p == NULL))
+		return htonl(NFS4ERR_RESOURCE);
+	if (likely(attrlen > 0))
+		bitmap[0] = ntohl(*p++);
+	if (attrlen > 1)
+		bitmap[1] = ntohl(*p++);
+	if (attrlen > 2)
+		bitmap[2] = ntohl(*p);
 	return 0;
 }
 
@@ -120,7 +127,7 @@ static __be32 decode_stateid(struct xdr_stream *xdr, nfs4_stateid *stateid)
 
 	p = xdr_inline_decode(xdr, NFS4_STATEID_SIZE);
 	if (unlikely(p == NULL))
-		return htonl(NFS4ERR_BADXDR);
+		return htonl(NFS4ERR_RESOURCE);
 	memcpy(stateid->data, p, NFS4_STATEID_SIZE);
 	return 0;
 }
@@ -141,7 +148,7 @@ static __be32 decode_compound_hdr_arg(struct xdr_stream *xdr, struct cb_compound
 		return status;
 	p = xdr_inline_decode(xdr, 12);
 	if (unlikely(p == NULL))
-		return htonl(NFS4ERR_BADXDR);
+		return htonl(NFS4ERR_RESOURCE);
 	hdr->minorversion = ntohl(*p++);
 	/* Check for minor version support */
 	if (hdr->minorversion <= NFS4_MAX_MINOR_VERSION) {
@@ -161,7 +168,7 @@ static __be32 decode_op_hdr(struct xdr_stream *xdr, unsigned int *op)
 	__be32 *p;
 	p = xdr_inline_decode(xdr, 4);
 	if (unlikely(p == NULL))
-		return htonl(NFS4ERR_BADXDR_HDR);
+		return htonl(NFS4ERR_RESOURCE_HDR);
 	*op = ntohl(*p);
 	return 0;
 }
@@ -175,7 +182,7 @@ static __be32 decode_getattr_args(struct svc_rqst *rqstp,
 	status = decode_fh(xdr, &args->fh);
 	if (unlikely(status != 0))
 		return status;
-	return decode_bitmap(xdr, args->bitmap, ARRAY_SIZE(args->bitmap));
+	return decode_bitmap(xdr, args->bitmap);
 }
 
 static __be32 decode_recall_args(struct svc_rqst *rqstp,
@@ -190,7 +197,7 @@ static __be32 decode_recall_args(struct svc_rqst *rqstp,
 		return status;
 	p = xdr_inline_decode(xdr, 4);
 	if (unlikely(p == NULL))
-		return htonl(NFS4ERR_BADXDR);
+		return htonl(NFS4ERR_RESOURCE);
 	args->truncate = ntohl(*p);
 	return decode_fh(xdr, &args->fh);
 }
@@ -347,7 +354,7 @@ static __be32 decode_sessionid(struct xdr_stream *xdr,
 
 	p = xdr_inline_decode(xdr, NFS4_MAX_SESSIONID_LEN);
 	if (unlikely(p == NULL))
-		return htonl(NFS4ERR_BADXDR);
+		return htonl(NFS4ERR_RESOURCE);
 
 	memcpy(sid->data, p, NFS4_MAX_SESSIONID_LEN);
 	return 0;
@@ -364,7 +371,7 @@ static __be32 decode_rc_list(struct xdr_stream *xdr,
 	if (status)
 		goto out;
 
-	status = htonl(NFS4ERR_BADXDR);
+	status = htonl(NFS4ERR_RESOURCE);
 	p = xdr_inline_decode(xdr, sizeof(uint32_t));
 	if (unlikely(p == NULL))
 		goto out;
@@ -379,10 +386,8 @@ static __be32 decode_rc_list(struct xdr_stream *xdr,
 			goto out;
 		rc_list->rcl_refcalls = kmalloc_objs(*rc_list->rcl_refcalls,
 						     rc_list->rcl_nrefcalls);
-		if (unlikely(rc_list->rcl_refcalls == NULL)) {
-			status = htonl(NFS4ERR_DELAY);
+		if (unlikely(rc_list->rcl_refcalls == NULL))
 			goto out;
-		}
 		for (i = 0; i < rc_list->rcl_nrefcalls; i++) {
 			rc_list->rcl_refcalls[i].rc_sequenceid = ntohl(*p++);
 			rc_list->rcl_refcalls[i].rc_slotid = ntohl(*p++);
@@ -409,7 +414,7 @@ static __be32 decode_cb_sequence_args(struct svc_rqst *rqstp,
 
 	p = xdr_inline_decode(xdr, 5 * sizeof(uint32_t));
 	if (unlikely(p == NULL))
-		return htonl(NFS4ERR_BADXDR);
+		return htonl(NFS4ERR_RESOURCE);
 
 	args->csa_addr = svc_addr(rqstp);
 	args->csa_sequenceid = ntohl(*p++);
@@ -422,7 +427,7 @@ static __be32 decode_cb_sequence_args(struct svc_rqst *rqstp,
 		args->csa_rclists = kzalloc_objs(*args->csa_rclists,
 						 args->csa_nrclists);
 		if (unlikely(args->csa_rclists == NULL))
-			return htonl(NFS4ERR_DELAY);
+			return htonl(NFS4ERR_RESOURCE);
 
 		for (i = 0; i < args->csa_nrclists; i++) {
 			status = decode_rc_list(xdr, &args->csa_rclists[i]);
@@ -453,7 +458,7 @@ static __be32 decode_recallany_args(struct svc_rqst *rqstp,
 	if (unlikely(p == NULL))
 		return htonl(NFS4ERR_BADXDR);
 	args->craa_objs_to_keep = ntohl(*p++);
-	status = decode_bitmap(xdr, bitmap, ARRAY_SIZE(bitmap));
+	status = decode_bitmap(xdr, bitmap);
 	if (unlikely(status))
 		return status;
 	args->craa_type_mask = bitmap[0];
@@ -542,7 +547,7 @@ static __be32 decode_write_response(struct xdr_stream *xdr,
 		return 0;
 	}
 out:
-	return htonl(NFS4ERR_BADXDR);
+	return htonl(NFS4ERR_RESOURCE);
 }
 
 static __be32 decode_offload_args(struct svc_rqst *rqstp,
@@ -580,7 +585,7 @@ static __be32 decode_offload_args(struct svc_rqst *rqstp,
 	}
 	return 0;
 out:
-	return htonl(NFS4ERR_BADXDR);
+	return htonl(NFS4ERR_RESOURCE);
 }
 #endif /* CONFIG_NFS_V4_2 */
 static __be32 encode_string(struct xdr_stream *xdr, unsigned int len, const char *str)
@@ -877,20 +882,12 @@ preprocess_nfs4_op(unsigned int op_nr, struct callback_op **op)
 	return htonl(NFS_OK);
 }
 
-static __be32 cb_reply_too_big(const struct cb_process_state *cps)
-{
-	/* RFC 8881 does not define NFS4ERR_RESOURCE */
-	if (cps->minorversion)
-		return htonl(NFS4ERR_REP_TOO_BIG);
-	return htonl(NFS4ERR_RESOURCE);
-}
-
 static __be32 process_op(int nop, struct svc_rqst *rqstp,
 			 struct cb_process_state *cps)
 {
 	struct xdr_stream *xdr_out = &rqstp->rq_res_stream;
 	struct callback_op *op = &callback_ops[0];
-	unsigned int op_nr, hdr_start;
+	unsigned int op_nr;
 	__be32 status;
 	long maxlen;
 	__be32 res;
@@ -924,29 +921,21 @@ static __be32 process_op(int nop, struct svc_rqst *rqstp,
 	}
 
 	maxlen = xdr_out->end - xdr_out->p;
-	if (maxlen >= XDR_QUADLEN(CB_OP_HDR_RES_MAXSZ) && maxlen < PAGE_SIZE) {
+	if (maxlen > 0 && maxlen < PAGE_SIZE) {
 		status = op->decode_args(rqstp, &rqstp->rq_arg_stream,
 					 rqstp->rq_argp);
 		if (likely(status == 0))
 			status = op->process_op(rqstp->rq_argp, rqstp->rq_resp,
 						cps);
 	} else
-		status = cb_reply_too_big(cps);
+		status = htonl(NFS4ERR_RESOURCE);
 
 encode_hdr:
-	hdr_start = xdr_out->buf->len;
 	res = encode_op_hdr(xdr_out, op_nr, status);
 	if (unlikely(res))
 		return res;
-	if (op->encode_res != NULL && status == 0) {
+	if (op->encode_res != NULL && status == 0)
 		status = op->encode_res(rqstp, xdr_out, rqstp->rq_resp);
-		if (unlikely(status)) {
-			status = cb_reply_too_big(cps);
-			/* A partial result can hold unwritten words */
-			xdr_truncate_encode(xdr_out, hdr_start);
-			encode_op_hdr(xdr_out, op_nr, status);
-		}
-	}
 	return status;
 }
 
@@ -966,16 +955,10 @@ static __be32 nfs4_callback_compound(struct svc_rqst *rqstp)
 	__be32 status;
 
 	status = decode_compound_hdr_arg(&rqstp->rq_arg_stream, &hdr_arg);
-	if (status == htonl(NFS4ERR_BADXDR))
+	if (status == htonl(NFS4ERR_RESOURCE))
 		return rpc_garbage_args;
 
-	if (hdr_arg.minorversion == 0 && svc_is_backchannel(rqstp)) {
-		/* RFC 8881 Section 19.2.3: a backchannel carries only the
-		 * minor version that created its session.
-		 */
-		pr_warn_ratelimited("NFS: NFSv4 backchannel callback with minor version 0\n");
-		status = htonl(NFS4ERR_MINOR_VERS_MISMATCH);
-	} else if (hdr_arg.minorversion == 0) {
+	if (hdr_arg.minorversion == 0) {
 		cps.clp = nfs4_find_client_ident(SVC_NET(rqstp), hdr_arg.cb_ident);
 		if (!cps.clp) {
 			trace_nfs_cb_no_clp(rqstp->rq_xid, hdr_arg.cb_ident);
@@ -1002,12 +985,10 @@ static __be32 nfs4_callback_compound(struct svc_rqst *rqstp)
 		nops++;
 	}
 
-	/* The reply omits an op whose header failed to decode or encode. */
-	if (unlikely(status == htonl(NFS4ERR_BADXDR_HDR))) {
-		status = htonl(NFS4ERR_BADXDR);
-		nops--;
-	} else if (unlikely(status == htonl(NFS4ERR_RESOURCE_HDR))) {
-		status = cb_reply_too_big(&cps);
+	/* Buffer overflow in decode_ops_hdr or encode_ops_hdr. Return
+	* resource error in cb_compound status without returning op */
+	if (unlikely(status == htonl(NFS4ERR_RESOURCE_HDR))) {
+		status = htonl(NFS4ERR_RESOURCE);
 		nops--;
 	}
 

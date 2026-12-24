@@ -1620,8 +1620,6 @@ static int gss_renew_cred(struct rpc_task *task)
 		return PTR_ERR(new);
 
 	task->tk_rqstp->rq_cred = new;
-	/* Cached sequence numbers belong to the old GSS context */
-	task->tk_rqstp->rq_seqno_count = 0;
 	put_rpccred(oldcred);
 	return 0;
 }
@@ -1725,9 +1723,6 @@ gss_validate(struct rpc_task *task, struct xdr_stream *xdr)
 		clear_bit(RPCAUTH_CRED_UPTODATE, &cred->cr_flags);
 	if (maj_stat)
 		goto bad_mic;
-
-	/* The reply body carries the same sequence number as its verifier */
-	task->tk_rqstp->rq_verf_seqno = task->tk_rqstp->rq_seqnos[i - 1];
 
 	/* We leave it to unwrap to calculate au_rslack. For now we just
 	 * calculate the length of the verifier: */
@@ -2006,12 +2001,12 @@ gss_unwrap_resp_integ(struct rpc_task *task, struct rpc_cred *cred,
 	/* opaque databody_integ<>; */
 	if (xdr_stream_decode_u32(xdr, &len))
 		goto unwrap_failed;
-	if (len < XDR_UNIT || len & 3)
+	if (len & 3)
 		goto unwrap_failed;
 	offset = rcv_buf->len - xdr_stream_remaining(xdr);
 	if (xdr_stream_decode_u32(xdr, &seqno))
 		goto unwrap_failed;
-	if (seqno != rqstp->rq_verf_seqno)
+	if (seqno != *rqstp->rq_seqnos)
 		goto bad_seqno;
 	if (xdr_buf_subsegment(rcv_buf, &gss_data, offset, len))
 		goto unwrap_failed;
@@ -2026,14 +2021,13 @@ gss_unwrap_resp_integ(struct rpc_task *task, struct rpc_cred *cred,
 
 	/* opaque checksum<>; */
 	offset += len;
-	if (xdr_decode_word(rcv_buf, offset, &mic.len))
+	if (xdr_decode_word(rcv_buf, offset, &len))
 		goto unwrap_failed;
 	offset += sizeof(__be32);
-	if (mic.len > RPC_MAX_AUTH_SIZE)
+	if (offset + len > rcv_buf->len)
 		goto unwrap_failed;
-	if (offset > rcv_buf->len || mic.len > rcv_buf->len - offset)
-		goto unwrap_failed;
-	mic.data = kmalloc(mic.len, GFP_KERNEL);
+	mic.len = len;
+	mic.data = kmalloc(len, GFP_KERNEL);
 	if (ZERO_OR_NULL_PTR(mic.data))
 		goto unwrap_failed;
 	if (read_bytes_from_xdr_buf(rcv_buf, offset, mic.data, mic.len))
@@ -2044,10 +2038,6 @@ gss_unwrap_resp_integ(struct rpc_task *task, struct rpc_cred *cred,
 		clear_bit(RPCAUTH_CRED_UPTODATE, &cred->cr_flags);
 	if (maj_stat != GSS_S_COMPLETE)
 		goto bad_mic;
-
-	/* Expose only the authenticated payload to the decoder. */
-	xdr_truncate_decode(xdr, xdr_stream_remaining(xdr) -
-			    (len - XDR_UNIT));
 
 	gss_update_rslack(task, cred, 2, 2 + 1 + XDR_QUADLEN(mic.len));
 	ret = 0;
@@ -2060,7 +2050,7 @@ unwrap_failed:
 	trace_rpcgss_unwrap_failed(task);
 	goto out;
 bad_seqno:
-	trace_rpcgss_bad_seqno(task, rqstp->rq_verf_seqno, seqno);
+	trace_rpcgss_bad_seqno(task, *rqstp->rq_seqnos, seqno);
 	goto out;
 bad_mic:
 	trace_rpcgss_verify_mic(task, maj_stat);
@@ -2074,7 +2064,7 @@ gss_unwrap_resp_priv(struct rpc_task *task, struct rpc_cred *cred,
 {
 	struct xdr_buf *rcv_buf = &rqstp->rq_rcv_buf;
 	struct kvec *head = rqstp->rq_rcv_buf.head;
-	u32 offset, opaque_len, maj_stat, seqno;
+	u32 offset, opaque_len, maj_stat;
 	__be32 *p;
 
 	p = xdr_inline_decode(xdr, 2 * sizeof(*p));
@@ -2096,8 +2086,7 @@ gss_unwrap_resp_priv(struct rpc_task *task, struct rpc_cred *cred,
 	if (maj_stat != GSS_S_COMPLETE)
 		goto bad_unwrap;
 	/* gss_unwrap decrypted the sequence number */
-	seqno = be32_to_cpup(p++);
-	if (seqno != rqstp->rq_verf_seqno)
+	if (be32_to_cpup(p++) != *rqstp->rq_seqnos)
 		goto bad_seqno;
 
 	/* gss_unwrap redacts the opaque blob from the head iovec.
@@ -2113,7 +2102,7 @@ unwrap_failed:
 	trace_rpcgss_unwrap_failed(task);
 	return -EIO;
 bad_seqno:
-	trace_rpcgss_bad_seqno(task, rqstp->rq_verf_seqno, seqno);
+	trace_rpcgss_bad_seqno(task, *rqstp->rq_seqnos, be32_to_cpup(--p));
 	return -EIO;
 bad_unwrap:
 	trace_rpcgss_unwrap(task, maj_stat);

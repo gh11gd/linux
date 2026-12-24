@@ -289,30 +289,12 @@ wake_connect_worker:
 	return 0;
 }
 
-/* Drop the reference acquired by rpcrdma_ep_removal_done() outside the mutex. */
-static void rpcrdma_xprt_removal_put(void *data)
-{
-	xprt_put(data);
-}
-
-static void rpcrdma_ep_removal_done(struct rpcrdma_notification *rn,
-				    struct rpcrdma_notification_release *release)
+static void rpcrdma_ep_removal_done(struct rpcrdma_notification *rn)
 {
 	struct rpcrdma_ep *ep = container_of(rn, struct rpcrdma_ep, re_rn);
-	struct rpc_xprt *xprt;
 
 	trace_xprtrdma_device_removal(ep->re_id);
-	/*
-	 * Pin the transport while the removal callback runs. Release the
-	 * reference outside rpcrdma_device_mutex: a final xprt_put() can wait
-	 * for the connect worker, which may need the mutex to unregister.
-	 */
-	xprt = xprt_get(ep->re_xprt);
-	if (!xprt)
-		return;
-	release->release = rpcrdma_xprt_removal_put;
-	release->data = xprt;
-	rpcrdma_force_disconnect(ep);
+	xprt_force_disconnect(ep->re_xprt);
 }
 
 static struct rdma_cm_id *rpcrdma_create_id(struct rpcrdma_xprt *r_xprt,

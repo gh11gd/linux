@@ -61,11 +61,9 @@ static int nfs4_callback_up_net(struct svc_serv *serv, struct net *net)
 		dprintk("NFS: Callback listener port = %u (af %u, net %x)\n",
 			nn->nfs_callback_tcpport6, PF_INET6, net->ns.inum);
 	} else if (ret != -EAFNOSUPPORT)
-		goto out_destroy_xprts;
+		goto out_err;
 	return 0;
 
-out_destroy_xprts:
-	svc_xprt_destroy_all(serv, net, false);
 out_err:
 	return (ret) ? ret : -ENOMEM;
 }
@@ -291,18 +289,8 @@ check_gss_callback_principal(struct nfs_client *clp, struct svc_rqst *rqstp)
 	 * Did we get the acceptor from userland during the SETCLIENID
 	 * negotiation?
 	 */
-	{
-		const char *acceptor;
-		bool match = false;
-
-		rcu_read_lock();
-		acceptor = rcu_dereference(clp->cl_acceptor);
-		if (acceptor)
-			match = !strcmp(p, acceptor);
-		rcu_read_unlock();
-		if (acceptor)
-			return match;
-	}
+	if (clp->cl_acceptor)
+		return !strcmp(p, clp->cl_acceptor);
 
 	/*
 	 * Otherwise try to verify it using the cl_hostname. Note that this

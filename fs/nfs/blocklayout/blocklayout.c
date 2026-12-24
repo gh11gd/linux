@@ -782,8 +782,7 @@ bl_prepare_layoutcommit(struct nfs4_layoutcommit_args *arg)
 static void
 bl_cleanup_layoutcommit(struct nfs4_layoutcommit_data *lcdata)
 {
-	ext_tree_mark_committed(&lcdata->args,
-				lcdata->res.status ?: lcdata->task.tk_status);
+	ext_tree_mark_committed(&lcdata->args, lcdata->res.status);
 }
 
 static int
@@ -839,16 +838,12 @@ is_aligned_req(struct nfs_pageio_descriptor *pgio,
 static void
 bl_pg_init_read(struct nfs_pageio_descriptor *pgio, struct nfs_page *req)
 {
-	int err;
-
 	if (!is_aligned_req(pgio, req, SECTOR_SIZE, false)) {
 		nfs_pageio_reset_read_mds(pgio);
-		goto out_commit;
+		return;
 	}
 
 	pnfs_generic_pg_init_read(pgio, req);
-	if (pgio->pg_error < 0)
-		return;
 
 	if (pgio->pg_lseg &&
 		test_bit(NFS_LSEG_UNAVAILABLE, &pgio->pg_lseg->pls_flags)) {
@@ -857,13 +852,6 @@ bl_pg_init_read(struct nfs_pageio_descriptor *pgio, struct nfs_page *req)
 		pnfs_set_lo_fail(pgio->pg_lseg);
 		nfs_pageio_reset_read_mds(pgio);
 	}
-	if (pgio->pg_lseg)
-		return;
-out_commit:
-	/* The MDS may not see layout writes until LAYOUTCOMMIT. */
-	err = pnfs_layoutcommit_inode(pgio->pg_inode, true);
-	if (err < 0)
-		pgio->pg_error = err;
 }
 
 /*
