@@ -5,7 +5,7 @@
 
 . $(dirname $0)/functions.sh
 
-MOD_SYSCALL=test_klp_syscall_getpid
+MOD_SYSCALL=test_klp_syscall
 
 setup_config
 
