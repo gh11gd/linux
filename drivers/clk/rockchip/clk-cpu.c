@@ -360,36 +360,36 @@ struct clk *rockchip_clk_register_cpuclk(const char *name,
 		goto free_alt_parent;
 	}
 
+	ret = clk_notifier_register(clk, &cpuclk->clk_nb);
+	if (ret) {
+		pr_err("%s: failed to register clock notifier for %s\n",
+				__func__, name);
+		goto free_alt_parent;
+	}
+
 	if (nrates > 0) {
+		cpuclk->rate_count = nrates;
 		cpuclk->rate_table = kmemdup_array(rates, nrates, sizeof(*rates),
 						   GFP_KERNEL);
 		if (!cpuclk->rate_table) {
 			ret = -ENOMEM;
-			goto free_alt_parent;
+			goto unregister_notifier;
 		}
-		cpuclk->rate_count = nrates;
-	}
-
-	ret = clk_notifier_register(clk, &cpuclk->clk_nb);
-	if (ret) {
-		pr_err("%s: failed to register clock notifier for %s\n",
-		       __func__, name);
-		goto free_rate_table;
 	}
 
 	cclk = clk_register(NULL, &cpuclk->hw);
 	if (IS_ERR(cclk)) {
-		pr_err("%s: could not register cpuclk %s\n", __func__, name);
+		pr_err("%s: could not register cpuclk %s\n", __func__,	name);
 		ret = PTR_ERR(cclk);
-		goto unregister_notifier;
+		goto free_rate_table;
 	}
 
 	return cclk;
 
-unregister_notifier:
-	clk_notifier_unregister(clk, &cpuclk->clk_nb);
 free_rate_table:
 	kfree(cpuclk->rate_table);
+unregister_notifier:
+	clk_notifier_unregister(clk, &cpuclk->clk_nb);
 free_alt_parent:
 	clk_disable_unprepare(cpuclk->alt_parent);
 free_cpuclk:
@@ -544,14 +544,12 @@ struct clk *rockchip_clk_register_cpuclk_multi_pll(const char *name,
 					     GFP_KERNEL);
 		if (!cpuclk->rate_table) {
 			ret = -ENOMEM;
-			goto unregister_notifier;
+			goto free_cpuclk;
 		}
 	}
 
 	return hw->clk;
 
-unregister_notifier:
-	clk_notifier_unregister(hw->clk, &cpuclk->clk_nb);
 free_cpuclk:
 	kfree(cpuclk);
 unregister_clk:

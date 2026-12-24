@@ -19,9 +19,6 @@ struct clk_hw;
 #define PLL_VOTE_FSM_ENA	BIT(20)
 #define PLL_VOTE_FSM_RESET	BIT(21)
 
-struct qcom_clk_ref;
-struct qcom_clk_ref_desc;
-
 struct qcom_icc_hws_data {
 	int master_id;
 	int slave_id;
@@ -48,8 +45,6 @@ struct qcom_cc_desc {
 	size_t num_gdscs;
 	struct clk_hw **clk_hws;
 	size_t num_clk_hws;
-	const struct qcom_clk_ref_desc * const *clk_refs;
-	size_t num_clk_refs;
 	const struct qcom_icc_hws_data *icc_hws;
 	size_t num_icc_hws;
 	unsigned int icc_first_node_id;
@@ -93,9 +88,5 @@ extern int qcom_cc_probe(struct platform_device *pdev,
 			 const struct qcom_cc_desc *desc);
 extern int qcom_cc_probe_by_index(struct platform_device *pdev, int index,
 				  const struct qcom_cc_desc *desc);
-
-int qcom_clk_ref_register(struct device *dev, struct regmap *regmap,
-			  struct qcom_clk_ref *clk_ref,
-			  const struct qcom_clk_ref_desc *desc);
 
 #endif

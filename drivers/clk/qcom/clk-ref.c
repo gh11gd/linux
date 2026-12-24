@@ -13,8 +13,6 @@
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 
-#include "common.h"
-
 #define QCOM_CLK_REF_EN_MASK BIT(0)
 
 struct qcom_clk_ref_provider {
@@ -98,45 +96,63 @@ static const struct clk_ops qcom_clk_ref_ops = {
 	.is_enabled = qcom_clk_ref_is_enabled,
 };
 
-int qcom_clk_ref_register(struct device *dev, struct regmap *regmap,
-			  struct qcom_clk_ref *clk_ref,
-			  const struct qcom_clk_ref_desc *desc)
+static int qcom_clk_ref_register(struct device *dev, struct regmap *regmap,
+				 struct qcom_clk_ref *clk_refs,
+				 const struct qcom_clk_ref_desc * const *descs,
+				 size_t num_clk_refs)
 {
+	const struct qcom_clk_ref_desc *desc;
 	struct clk_init_data init_data = {};
+	struct qcom_clk_ref *clk_ref;
+	size_t clk_idx;
 	unsigned int i;
 	int ret;
 
-	if (WARN_ON(!desc->name))
-		return -EINVAL;
+	for (clk_idx = 0; clk_idx < num_clk_refs; clk_idx++) {
+		clk_ref = &clk_refs[clk_idx];
+		desc = descs[clk_idx];
 
-	clk_ref->regmap = regmap;
-	clk_ref->desc = *desc;
+		/* Skip unpopulated indices; the array is indexed by clock ID. */
+		if (!desc)
+			continue;
 
-	if (clk_ref->desc.num_regulators) {
-		clk_ref->regulators = devm_kzalloc_objs(dev, *clk_ref->regulators,
-							clk_ref->desc.num_regulators);
-		if (!clk_ref->regulators)
-			return -ENOMEM;
+		if (WARN_ON(!desc->name))
+			continue;
 
-		for (i = 0; i < clk_ref->desc.num_regulators; i++)
-			clk_ref->regulators[i].supply =
-				clk_ref->desc.regulator_names[i];
+		clk_ref->regmap = regmap;
+		clk_ref->desc = *desc;
 
-		ret = devm_regulator_bulk_get(dev, clk_ref->desc.num_regulators,
-					      clk_ref->regulators);
+		if (clk_ref->desc.num_regulators) {
+			clk_ref->regulators = devm_kzalloc_objs(dev,
+								*clk_ref->regulators,
+								clk_ref->desc.num_regulators);
+			if (!clk_ref->regulators)
+				return -ENOMEM;
+
+			for (i = 0; i < clk_ref->desc.num_regulators; i++)
+				clk_ref->regulators[i].supply =
+					clk_ref->desc.regulator_names[i];
+
+			ret = devm_regulator_bulk_get(dev, clk_ref->desc.num_regulators,
+						      clk_ref->regulators);
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "Failed to get regulators for %s\n",
+						     clk_ref->desc.name);
+		}
+
+		init_data.name = clk_ref->desc.name;
+		init_data.parent_data = &qcom_clk_ref_parent_data;
+		init_data.num_parents = 1;
+		init_data.ops = &qcom_clk_ref_ops;
+		clk_ref->hw.init = &init_data;
+
+		ret = devm_clk_hw_register(dev, &clk_ref->hw);
 		if (ret)
-			return dev_err_probe(dev, ret,
-					     "Failed to get regulators for %s\n",
-					     clk_ref->desc.name);
+			return ret;
 	}
 
-	init_data.name = clk_ref->desc.name;
-	init_data.parent_data = &qcom_clk_ref_parent_data;
-	init_data.num_parents = 1;
-	init_data.ops = &qcom_clk_ref_ops;
-	clk_ref->hw.init = &init_data;
-
-	return devm_clk_hw_register(dev, &clk_ref->hw);
+	return 0;
 }
 
 static struct clk_hw *qcom_clk_ref_provider_get(struct of_phandle_args *clkspec, void *data)
@@ -162,7 +178,6 @@ int qcom_clk_ref_probe(struct platform_device *pdev,
 	struct device *dev = &pdev->dev;
 	struct regmap *regmap;
 	void __iomem *base;
-	size_t i;
 	int ret;
 
 	base = devm_platform_ioremap_resource(pdev, 0);
@@ -179,15 +194,10 @@ int qcom_clk_ref_probe(struct platform_device *pdev,
 
 	provider->num_refs = num_clk_refs;
 
-	for (i = 0; i < num_clk_refs; i++) {
-		/* Skip unpopulated indices; the array is indexed by clock ID. */
-		if (!descs[i])
-			continue;
-
-		ret = qcom_clk_ref_register(dev, regmap, &provider->refs[i], descs[i]);
-		if (ret)
-			return ret;
-	}
+	ret = qcom_clk_ref_register(dev, regmap, provider->refs, descs,
+				    provider->num_refs);
+	if (ret)
+		return ret;
 
 	return devm_of_clk_add_hw_provider(dev, qcom_clk_ref_provider_get, provider);
 }

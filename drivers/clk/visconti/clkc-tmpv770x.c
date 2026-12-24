@@ -347,8 +347,7 @@ static int visconti_clk_probe(struct platform_device *pdev)
 		return ret;
 	}
 
-	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,
-					   &ctx->clk_data);
+	return of_clk_add_hw_provider(np, of_clk_hw_onecell_get, &ctx->clk_data);
 }
 
 static const struct of_device_id visconti_clk_ids[] = {

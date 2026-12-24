@@ -34,7 +34,6 @@ struct fh_pll_data {
 	u32 updnlmt_shft;
 	u32 msk_frddsx_dys;
 	u32 msk_frddsx_dts;
-	const struct clk_ops *ops;
 };
 
 struct mtk_pllfh_data {
@@ -69,9 +68,7 @@ struct fh_operation {
 	int (*ssc_enable)(struct mtk_fh *fh, u32 rate);
 };
 
-extern const struct clk_ops mtk_pllfh_setclr_ops;
-
-int mtk_clk_register_pllfhs(struct device *dev, const u8 *fhctl_node,
+int mtk_clk_register_pllfhs(struct device *dev,
 			    const struct mtk_pll_data *plls, int num_plls,
 			    struct mtk_pllfh_data *pllfhs, int num_pllfhs,
 			    struct clk_hw_onecell_data *clk_data);
@@ -79,5 +76,8 @@ int mtk_clk_register_pllfhs(struct device *dev, const u8 *fhctl_node,
 void mtk_clk_unregister_pllfhs(const struct mtk_pll_data *plls, int num_plls,
 			       struct mtk_pllfh_data *pllfhs, int num_fhs,
 			       struct clk_hw_onecell_data *clk_data);
+
+void fhctl_parse_dt(const u8 *compatible_node, struct mtk_pllfh_data *pllfhs,
+		    int num_pllfhs);
 
 #endif /* __CLK_PLLFH_H */

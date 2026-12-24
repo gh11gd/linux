@@ -149,33 +149,25 @@ static int __init exynos_arm64_enable_bus_clk(struct device *dev,
 		struct device_node *np, const struct samsung_cmu_info *cmu)
 {
 	struct clk *parent_clk;
-	int ret;
 
 	if (!cmu->clk_name)
 		return 0;
 
-	if (dev)
+	if (dev) {
+		struct exynos_arm64_cmu_data *data;
+
 		parent_clk = clk_get(dev, cmu->clk_name);
-	else
+		data = dev_get_drvdata(dev);
+		if (data)
+			data->clk = parent_clk;
+	} else {
 		parent_clk = of_clk_get_by_name(np, cmu->clk_name);
+	}
 
 	if (IS_ERR(parent_clk))
 		return PTR_ERR(parent_clk);
 
-	ret = clk_prepare_enable(parent_clk);
-	if (ret) {
-		clk_put(parent_clk);
-		return ret;
-	}
-
-	if (dev) {
-		struct exynos_arm64_cmu_data *data = dev_get_drvdata(dev);
-
-		if (data)
-			data->clk = parent_clk;
-	}
-
-	return 0;
+	return clk_prepare_enable(parent_clk);
 }
 
 static int __init exynos_arm64_cmu_prepare_pm(struct device *dev,

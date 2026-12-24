@@ -5,7 +5,6 @@
  * Copyright (C) 2012-2023 Keguang Zhang <keguang.zhang@gmail.com>
  */
 
-#include <linux/bitops.h>
 #include <linux/bits.h>
 #include <linux/clk-provider.h>
 #include <linux/container_of.h>
@@ -26,8 +25,10 @@ static DEFINE_SPINLOCK(ls1x_clk_div_lock);
 struct ls1x_clk_pll_data {
 	u32 fixed;
 	u8 shift;
-	u32 int_field;
-	u32 frac_field;
+	u8 int_shift;
+	u8 int_width;
+	u8 frac_shift;
+	u8 frac_width;
 };
 
 struct ls1x_clk_div_data {
@@ -49,9 +50,11 @@ struct ls1x_clk {
 
 #define to_ls1x_clk(_hw) container_of(_hw, struct ls1x_clk, hw)
 
-static inline u32 ls1x_pll_get_field(u32 val, u32 field)
+static inline unsigned long ls1x_pll_rate_part(unsigned int val,
+					       unsigned int shift,
+					       unsigned int width)
 {
-	return field ? (val & field) >> __ffs(field) : 0;
+	return (val & GENMASK(shift + width, shift)) >> shift;
 }
 
 static unsigned long ls1x_pll_recalc_rate(struct clk_hw *hw,
@@ -63,8 +66,9 @@ static unsigned long ls1x_pll_recalc_rate(struct clk_hw *hw,
 
 	val = readl(ls1x_clk->reg);
 	rate = d->fixed;
-	rate += ls1x_pll_get_field(val, d->int_field);
-	rate += ls1x_pll_get_field(val, d->frac_field);
+	rate += ls1x_pll_rate_part(val, d->int_shift, d->int_width);
+	if (d->frac_width)
+		rate += ls1x_pll_rate_part(val, d->frac_shift, d->frac_width);
 	rate *= parent_rate;
 	rate >>= d->shift;
 
@@ -145,14 +149,17 @@ static const struct clk_ops ls1x_clk_divider_ops = {
 	.set_rate = ls1x_divider_set_rate,
 };
 
-#define LS1X_CLK_PLL(_name, _offset, _fixed, _shift, _i_field, _f_field) \
+#define LS1X_CLK_PLL(_name, _offset, _fixed, _shift,			\
+		     f_shift, f_width, i_shift, i_width)		\
 struct ls1x_clk _name = {						\
 	.offset = (_offset),						\
 	.data = &(const struct ls1x_clk_pll_data) {			\
 		.fixed = (_fixed),					\
 		.shift = (_shift),					\
-		.int_field = (_i_field),				\
-		.frac_field = (_f_field),				\
+		.int_shift = (i_shift),					\
+		.int_width = (i_width),					\
+		.frac_shift = (f_shift),				\
+		.frac_width = (f_width),				\
 	},								\
 	.hw.init = &(const struct clk_init_data) {			\
 		.name = #_name,						\
@@ -188,7 +195,7 @@ struct ls1x_clk _name = {						\
 	},								\
 }
 
-static LS1X_CLK_PLL(ls1b_clk_pll, CLK_PLL_FREQ, 12, 1, GENMASK(5, 0), 0);
+static LS1X_CLK_PLL(ls1b_clk_pll, CLK_PLL_FREQ, 12, 1, 0, 5, 0, 0);
 static LS1X_CLK_DIV(ls1b_clk_cpu, &ls1b_clk_pll.hw, CLK_PLL_DIV,
 		    20, 4, NULL, 8, 0,
 		    CLK_DIVIDER_ONE_BASED | CLK_DIVIDER_ROUND_CLOSEST);
@@ -218,7 +225,7 @@ static const struct clk_div_table ls1c_ahb_div_table[] = {
 	[4] = { /* sentinel */ }
 };
 
-static LS1X_CLK_PLL(ls1c_clk_pll, CLK_PLL_FREQ, 0, 2, GENMASK(15, 8), GENMASK(23, 16));
+static LS1X_CLK_PLL(ls1c_clk_pll, CLK_PLL_FREQ, 0, 2, 8, 8, 16, 8);
 static LS1X_CLK_DIV(ls1c_clk_cpu, &ls1c_clk_pll.hw, CLK_PLL_DIV,
 		    8, 7, NULL, 0, 1,
 		    CLK_DIVIDER_ONE_BASED | CLK_DIVIDER_ROUND_CLOSEST);

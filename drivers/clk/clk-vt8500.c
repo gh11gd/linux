@@ -637,9 +637,9 @@ static int vtwm_pll_determine_rate(struct clk_hw *hw,
 	}
 
 	if (ret)
-		return ret;
-
-	req->rate = round_rate;
+		req->rate = ret;
+	else
+		req->rate = round_rate;
 
 	return 0;
 }

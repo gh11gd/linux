@@ -108,7 +108,7 @@ static unsigned int _get_div(const struct clk_div_table *table,
 }
 
 static unsigned int _get_table_val(const struct clk_div_table *table,
-				  unsigned long div)
+							unsigned int div)
 {
 	const struct clk_div_table *clkt;
 
@@ -118,8 +118,8 @@ static unsigned int _get_table_val(const struct clk_div_table *table,
 	return 0;
 }
 
-static unsigned long _get_val(const struct clk_div_table *table,
-			      unsigned long div, unsigned long flags, u8 width)
+static unsigned int _get_val(const struct clk_div_table *table,
+			     unsigned int div, unsigned long flags, u8 width)
 {
 	if (flags & CLK_DIVIDER_ONE_BASED)
 		return div;
@@ -167,7 +167,7 @@ static unsigned long clk_divider_recalc_rate(struct clk_hw *hw,
 }
 
 static bool _is_valid_table_div(const struct clk_div_table *table,
-				unsigned long div)
+							 unsigned int div)
 {
 	const struct clk_div_table *clkt;
 
@@ -177,7 +177,7 @@ static bool _is_valid_table_div(const struct clk_div_table *table,
 	return false;
 }
 
-static bool _is_valid_div(const struct clk_div_table *table, unsigned long div,
+static bool _is_valid_div(const struct clk_div_table *table, unsigned int div,
 			  unsigned long flags)
 {
 	if (flags & CLK_DIVIDER_POWER_OF_TWO)
@@ -187,11 +187,10 @@ static bool _is_valid_div(const struct clk_div_table *table, unsigned long div,
 	return true;
 }
 
-static unsigned long _round_up_table(const struct clk_div_table *table,
-				     unsigned long div)
+static int _round_up_table(const struct clk_div_table *table, int div)
 {
 	const struct clk_div_table *clkt;
-	unsigned long up = ULONG_MAX;
+	int up = INT_MAX;
 
 	for (clkt = table; clkt->div; clkt++) {
 		if (clkt->div == div)
@@ -206,11 +205,10 @@ static unsigned long _round_up_table(const struct clk_div_table *table,
 	return up;
 }
 
-static unsigned long _round_down_table(const struct clk_div_table *table,
-				       unsigned long div)
+static int _round_down_table(const struct clk_div_table *table, int div)
 {
 	const struct clk_div_table *clkt;
-	unsigned long down = _get_table_mindiv(table);
+	int down = _get_table_mindiv(table);
 
 	for (clkt = table; clkt->div; clkt++) {
 		if (clkt->div == div)
@@ -225,21 +223,11 @@ static unsigned long _round_down_table(const struct clk_div_table *table,
 	return down;
 }
 
-/*
- * DIV_ROUND_UP() without the addition, which overflows for rates close to
- * ULONG_MAX, as with clk_round_rate(clk, ULONG_MAX)
- */
-static unsigned long _get_div_round_up(unsigned long parent_rate,
-				       unsigned long rate)
+static int _div_round_up(const struct clk_div_table *table,
+			 unsigned long parent_rate, unsigned long rate,
+			 unsigned long flags)
 {
-	return parent_rate ? (parent_rate - 1) / rate + 1 : 0;
-}
-
-static unsigned long _div_round_up(const struct clk_div_table *table,
-				   unsigned long parent_rate, unsigned long rate,
-				   unsigned long flags)
-{
-	unsigned long div = _get_div_round_up(parent_rate, rate);
+	int div = DIV_ROUND_UP_ULL((u64)parent_rate, rate);
 
 	if (flags & CLK_DIVIDER_POWER_OF_TWO)
 		div = __roundup_pow_of_two(div);
@@ -249,19 +237,14 @@ static unsigned long _div_round_up(const struct clk_div_table *table,
 	return div;
 }
 
-static unsigned long _div_round_closest(const struct clk_div_table *table,
-					unsigned long parent_rate,
-					unsigned long rate, unsigned long flags)
+static int _div_round_closest(const struct clk_div_table *table,
+			      unsigned long parent_rate, unsigned long rate,
+			      unsigned long flags)
 {
-	unsigned long up, down;
+	int up, down;
 	unsigned long up_rate, down_rate;
 
-	/* No divider goes above the parent rate: the smallest one is the closest */
-	if (rate >= parent_rate)
-		return table && !(flags & CLK_DIVIDER_POWER_OF_TWO) ?
-		       _get_table_mindiv(table) : 1;
-
-	up = _get_div_round_up(parent_rate, rate);
+	up = DIV_ROUND_UP_ULL((u64)parent_rate, rate);
 	down = parent_rate / rate;
 
 	if (flags & CLK_DIVIDER_POWER_OF_TWO) {
@@ -278,9 +261,9 @@ static unsigned long _div_round_closest(const struct clk_div_table *table,
 	return (rate - up_rate) <= (down_rate - rate) ? up : down;
 }
 
-static unsigned long _div_round(const struct clk_div_table *table,
-				unsigned long parent_rate, unsigned long rate,
-				unsigned long flags)
+static int _div_round(const struct clk_div_table *table,
+		      unsigned long parent_rate, unsigned long rate,
+		      unsigned long flags)
 {
 	if (flags & CLK_DIVIDER_ROUND_CLOSEST)
 		return _div_round_closest(table, parent_rate, rate, flags);
@@ -297,8 +280,8 @@ static bool _is_best_div(unsigned long rate, unsigned long now,
 	return now <= rate && now > best;
 }
 
-static unsigned long _next_div(const struct clk_div_table *table,
-			       unsigned long div, unsigned long flags)
+static int _next_div(const struct clk_div_table *table, int div,
+		     unsigned long flags)
 {
 	div++;
 
@@ -310,13 +293,13 @@ static unsigned long _next_div(const struct clk_div_table *table,
 	return div;
 }
 
-static unsigned long clk_divider_bestdiv(struct clk_hw *hw, struct clk_hw *parent,
-					 unsigned long rate,
-					 unsigned long *best_parent_rate,
-					 const struct clk_div_table *table,
-					 u8 width, unsigned long flags)
+static int clk_divider_bestdiv(struct clk_hw *hw, struct clk_hw *parent,
+			       unsigned long rate,
+			       unsigned long *best_parent_rate,
+			       const struct clk_div_table *table, u8 width,
+			       unsigned long flags)
 {
-	unsigned long i, bestdiv = 0;
+	int i, bestdiv = 0;
 	unsigned long parent_rate, best = 0, now, maxdiv;
 	unsigned long parent_rate_saved = *best_parent_rate;
 	unsigned long target_parent_rate;
@@ -328,10 +311,6 @@ static unsigned long clk_divider_bestdiv(struct clk_hw *hw, struct clk_hw *paren
 
 	if (!(clk_hw_get_flags(hw) & CLK_SET_RATE_PARENT)) {
 		parent_rate = *best_parent_rate;
-		/* Bound the divisor before rounding it up to a power of two. */
-		if (parent_rate / rate >= maxdiv)
-			return maxdiv;
-
 		bestdiv = _div_round(table, parent_rate, rate, flags);
 		bestdiv = bestdiv == 0 ? 1 : bestdiv;
 		bestdiv = bestdiv > maxdiv ? maxdiv : bestdiv;
@@ -340,7 +319,7 @@ static unsigned long clk_divider_bestdiv(struct clk_hw *hw, struct clk_hw *paren
 
 	for (i = _next_div(table, 0, flags); i <= maxdiv;
 					     i = _next_div(table, i, flags)) {
-		bool overflow = check_mul_overflow(rate, i, &target_parent_rate);
+		bool overflow = check_mul_overflow(rate, (unsigned long)i, &target_parent_rate);
 
 		if (!overflow && target_parent_rate == parent_rate_saved) {
 			/*
@@ -367,7 +346,7 @@ static unsigned long clk_divider_bestdiv(struct clk_hw *hw, struct clk_hw *paren
 			best = now;
 			*best_parent_rate = parent_rate;
 		}
-		if (overflow || i == maxdiv)
+		if (overflow)
 			break;
 	}
 
@@ -383,7 +362,7 @@ int divider_determine_rate(struct clk_hw *hw, struct clk_rate_request *req,
 			   const struct clk_div_table *table, u8 width,
 			   unsigned long flags)
 {
-	unsigned long div;
+	int div;
 
 	div = clk_divider_bestdiv(hw, req->best_parent_hw, req->rate,
 				  &req->best_parent_rate, table, width, flags);
@@ -398,7 +377,7 @@ int divider_ro_determine_rate(struct clk_hw *hw, struct clk_rate_request *req,
 			      const struct clk_div_table *table, u8 width,
 			      unsigned long flags, unsigned int val)
 {
-	unsigned int div;
+	int div;
 
 	div = _get_div(table, val, flags, width);
 
@@ -442,16 +421,16 @@ int divider_get_val(unsigned long rate, unsigned long parent_rate,
 		    const struct clk_div_table *table, u8 width,
 		    unsigned long flags)
 {
-	unsigned long div, value;
+	unsigned int div, value;
 
-	div = _get_div_round_up(parent_rate, rate);
+	div = DIV_ROUND_UP_ULL((u64)parent_rate, rate);
 
 	if (!_is_valid_div(table, div, flags))
 		return -EINVAL;
 
 	value = _get_val(table, div, flags, width);
 
-	return min(value, clk_div_mask(width));
+	return min_t(unsigned int, value, clk_div_mask(width));
 }
 EXPORT_SYMBOL_GPL(divider_get_val);
 

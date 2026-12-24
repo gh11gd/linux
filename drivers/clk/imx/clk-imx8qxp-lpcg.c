@@ -200,11 +200,6 @@ static int imx_lpcg_parse_clks_from_dt(struct platform_device *pdev,
 		return -EINVAL;
 	}
 
-	if (count > IMX_LPCG_MAX_CLKS) {
-		dev_err(&pdev->dev, "too many clocks: %d\n", count);
-		return -EINVAL;
-	}
-
 	/*
 	 * A trick here is that we set the num of clks to the MAX instead
 	 * of the count from clock-indices because one LPCG supports up to
@@ -231,7 +226,7 @@ static int imx_lpcg_parse_clks_from_dt(struct platform_device *pdev,
 	ret = of_clk_parent_fill(np, parent_names, count);
 	if (ret != count) {
 		dev_err(&pdev->dev, "failed to get clock parent names\n");
-		return -EINVAL;
+		return count;
 	}
 
 	ret = of_property_read_string_array(np, "clock-output-names",
@@ -251,19 +246,6 @@ static int imx_lpcg_parse_clks_from_dt(struct platform_device *pdev,
 		idx = bit_offset[i] / 4;
 		if (idx >= IMX_LPCG_MAX_CLKS) {
 			dev_warn(&pdev->dev, "invalid bit offset of clock %d\n",
-				 i);
-			ret = -EINVAL;
-			goto unreg;
-		}
-
-		/*
-		 * Each clock output owns a 4-bit field, so two bit offsets in
-		 * the same field would describe the same clock. Registering it
-		 * twice would leak the first registration, and the error path
-		 * would then unregister the second one twice.
-		 */
-		if (clk_hws[idx]) {
-			dev_warn(&pdev->dev, "duplicate bit offset of clock %d\n",
 				 i);
 			ret = -EINVAL;
 			goto unreg;
