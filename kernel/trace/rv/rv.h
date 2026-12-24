@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef _KERNEL_TRACE_RV_H
-#define _KERNEL_TRACE_RV_H
-
 #include <linux/mutex.h>
 
 struct rv_interface {
@@ -9,12 +6,12 @@ struct rv_interface {
 	struct dentry		*monitors_dir;
 };
 
-#include <linux/tracepoint.h>
+#include "../trace.h"
 #include <linux/tracefs.h>
 #include <linux/rv.h>
 
-#define RV_MODE_WRITE			0640
-#define RV_MODE_READ			0440
+#define RV_MODE_WRITE			TRACE_MODE_WRITE
+#define RV_MODE_READ			TRACE_MODE_READ
 
 #define rv_create_dir			tracefs_create_dir
 #define rv_create_file			tracefs_create_file
@@ -48,5 +45,3 @@ static inline int init_rv_reactors(struct dentry *root_dir)
 	return 0;
 }
 #endif
-
-#endif /* _KERNEL_TRACE_RV_H */
