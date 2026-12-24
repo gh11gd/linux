@@ -377,14 +377,6 @@ int ima_queue_staged_delete_all(void)
 		return -ESTALE;
 	}
 
-	if (ima_flush_htable) {
-		old_queue = ima_alloc_replace_htable();
-		if (IS_ERR(old_queue)) {
-			mutex_unlock(&ima_extend_list_mutex);
-			return PTR_ERR(old_queue);
-		}
-	}
-
 	list_replace(&ima_measurements_staged, &ima_measurements_trim);
 	INIT_LIST_HEAD(&ima_measurements_staged);
 
@@ -392,6 +384,14 @@ int ima_queue_staged_delete_all(void)
 
 	if (IS_ENABLED(CONFIG_IMA_KEXEC))
 		binary_runtime_size[BINARY_STAGED] = 0;
+
+	if (ima_flush_htable) {
+		old_queue = ima_alloc_replace_htable();
+		if (IS_ERR(old_queue)) {
+			mutex_unlock(&ima_extend_list_mutex);
+			return PTR_ERR(old_queue);
+		}
+	}
 
 	mutex_unlock(&ima_extend_list_mutex);
 
@@ -429,8 +429,8 @@ int ima_queue_delete_partial(unsigned long req_value)
 
 	/*
 	 * list_for_each_entry_rcu() without rcu_read_lock() is fine because
-	 * only list append can happen concurrently: staging/delete writers are
-	 * serialized by ima_measure_rwsem.
+	 * only list append can happen concurrently. No list replace due to the
+	 * staging/delete writers mutual exclusion.
 	 */
 	list_for_each_entry_rcu(qe, &ima_measurements, later, true) {
 		size_to_remove += get_binary_runtime_size(qe->entry);
@@ -451,8 +451,7 @@ int ima_queue_delete_partial(unsigned long req_value)
 	}
 
 	/*
-	 * qe remains valid because staging/delete writers are serialized by
-	 * ima_measure_rwsem.
+	 * qe remains valid because ima_fs.c enforces single-writer exclusion.
 	 */
 	__list_cut_position(&ima_measurements_trim, &ima_measurements,
 			    &qe->later);

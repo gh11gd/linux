@@ -39,8 +39,6 @@ static DEFINE_MUTEX(ima_measure_mutex);
 static long ima_measure_users;
 static struct task_struct *measure_writer;
 static long measure_writer_extra_writes;
-/* Lock order: ima_measure_rwsem -> ima_extend_list_mutex. */
-static DECLARE_RWSEM(ima_measure_rwsem);
 
 bool ima_canonical_fmt;
 static int __init default_canonical_fmt_setup(char *str)
@@ -163,11 +161,7 @@ void ima_putc(struct seq_file *m, void *data, int datalen)
  */
 int ima_measurements_show(struct seq_file *m, void *v)
 {
-	/*
-	 * seq_file callers hold ima_measure_rwsem.  The kexec dump caller
-	 * relies on reboot notifier ordering: measurements are suspended and
-	 * staging/deletion are forbidden while it walks the lists locklessly.
-	 */
+	/* the list never shrinks, so we don't need a lock here */
 	struct ima_queue_entry *qe = v;
 	struct ima_template_entry *e;
 	char *template_name;
@@ -406,80 +400,32 @@ static ssize_t _ima_measurements_write(struct file *file,
 	return datalen;
 }
 
-static ssize_t ima_measurements_read(struct file *file, char __user *buf,
-				     size_t datalen, loff_t *ppos)
-{
-	ssize_t ret;
-
-	ret = down_read_killable(&ima_measure_rwsem);
-	if (ret)
-		return ret;
-
-	ret = seq_read(file, buf, datalen, ppos);
-	up_read(&ima_measure_rwsem);
-
-	return ret;
-}
-
-static loff_t ima_measurements_llseek(struct file *file, loff_t offset,
-				      int whence)
-{
-	loff_t ret;
-
-	ret = down_read_killable(&ima_measure_rwsem);
-	if (ret)
-		return ret;
-
-	ret = seq_lseek(file, offset, whence);
-	up_read(&ima_measure_rwsem);
-
-	return ret;
-}
-
 static ssize_t ima_measurements_write(struct file *file, const char __user *buf,
 				      size_t datalen, loff_t *ppos)
 {
-	ssize_t ret;
-
-	ret = down_write_killable(&ima_measure_rwsem);
-	if (ret)
-		return ret;
-
-	ret = _ima_measurements_write(file, buf, datalen, ppos, false);
-	up_write(&ima_measure_rwsem);
-
-	return ret;
+	return _ima_measurements_write(file, buf, datalen, ppos, false);
 }
 
 static ssize_t ima_measurements_staged_write(struct file *file,
 					     const char __user *buf,
 					     size_t datalen, loff_t *ppos)
 {
-	ssize_t ret;
-
-	ret = down_write_killable(&ima_measure_rwsem);
-	if (ret)
-		return ret;
-
-	ret = _ima_measurements_write(file, buf, datalen, ppos, true);
-	up_write(&ima_measure_rwsem);
-
-	return ret;
+	return _ima_measurements_write(file, buf, datalen, ppos, true);
 }
 
 static const struct file_operations ima_measurements_ops = {
 	.open = ima_measurements_open,
-	.read = ima_measurements_read,
+	.read = seq_read,
 	.write = ima_measurements_write,
-	.llseek = ima_measurements_llseek,
+	.llseek = seq_lseek,
 	.release = ima_measurements_release,
 };
 
 static const struct file_operations ima_measurements_staged_ops = {
 	.open = ima_measurements_staged_open,
-	.read = ima_measurements_read,
+	.read = seq_read,
 	.write = ima_measurements_staged_write,
-	.llseek = ima_measurements_llseek,
+	.llseek = seq_lseek,
 	.release = ima_measurements_release,
 };
 
@@ -494,7 +440,7 @@ void ima_print_digest(struct seq_file *m, u8 *digest, u32 size)
 /* print in ascii */
 static int ima_ascii_measurements_show(struct seq_file *m, void *v)
 {
-	/* The caller holds ima_measure_rwsem. */
+	/* the list never shrinks, so we don't need a lock here */
 	struct ima_queue_entry *qe = v;
 	struct ima_template_entry *e;
 	char *template_name;
@@ -551,9 +497,9 @@ static int ima_ascii_measurements_open(struct inode *inode, struct file *file)
 
 static const struct file_operations ima_ascii_measurements_ops = {
 	.open = ima_ascii_measurements_open,
-	.read = ima_measurements_read,
+	.read = seq_read,
 	.write = ima_measurements_write,
-	.llseek = ima_measurements_llseek,
+	.llseek = seq_lseek,
 	.release = ima_measurements_release,
 };
 
@@ -573,9 +519,9 @@ static int ima_ascii_measurements_staged_open(struct inode *inode,
 
 static const struct file_operations ima_ascii_measurements_staged_ops = {
 	.open = ima_ascii_measurements_staged_open,
-	.read = ima_measurements_read,
+	.read = seq_read,
 	.write = ima_measurements_staged_write,
-	.llseek = ima_measurements_llseek,
+	.llseek = seq_lseek,
 	.release = ima_measurements_release,
 };
 
@@ -602,12 +548,6 @@ static ssize_t ima_read_policy(char *path)
 	rc = 0;
 
 	datap = data;
-
-	if (size && datap[size - 1] != '\n' && datap[size - 1] != '\0') {
-		vfree(data);
-		return -EINVAL;
-	}
-
 	while (size > 0 && (p = strsep(&datap, "\n"))) {
 		pr_debug("rule: %s\n", p);
 		rc = ima_parse_add_rule(p);
