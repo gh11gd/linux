@@ -332,7 +332,6 @@ static struct irq_domain *__irq_domain_instantiate(const struct irq_domain_info 
 	domain->flags |= info->domain_flags;
 	domain->exit = info->exit;
 	domain->dev = info->dev;
-	domain->init_data = info->init_data;
 
 #ifdef CONFIG_IRQ_DOMAIN_HIERARCHY
 	if (info->parent) {
@@ -354,8 +353,6 @@ static struct irq_domain *__irq_domain_instantiate(const struct irq_domain_info 
 			goto err_domain_gc_remove;
 	}
 
-	/* The temporary data may live on the caller's stack. */
-	domain->init_data = NULL;
 	__irq_domain_publish(domain);
 
 	if (cond_alloc_descs && info->virq_base > 0)

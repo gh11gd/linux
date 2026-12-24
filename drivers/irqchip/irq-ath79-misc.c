@@ -38,13 +38,14 @@ static void ath79_misc_irq_handler(struct irq_desc *desc)
 	void __iomem *base = domain->host_data;
 	u32 pending;
 
-	guard_chained_irq(chip, desc);
+	chained_irq_enter(chip, desc);
 
 	pending = __raw_readl(base + AR71XX_RESET_REG_MISC_INT_STATUS) &
 		  __raw_readl(base + AR71XX_RESET_REG_MISC_INT_ENABLE);
 
 	if (!pending) {
 		spurious_interrupt();
+		chained_irq_exit(chip, desc);
 		return;
 	}
 
@@ -54,6 +55,8 @@ static void ath79_misc_irq_handler(struct irq_desc *desc)
 		generic_handle_domain_irq(domain, bit);
 		pending &= ~BIT(bit);
 	}
+
+	chained_irq_exit(chip, desc);
 }
 
 static void ar71xx_misc_irq_unmask(struct irq_data *d)

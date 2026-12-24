@@ -675,7 +675,7 @@ static void mpic_handle_cascade_irq(struct irq_desc *desc)
 	u32 irqsrc, cpuid;
 	irq_hw_number_t i;
 
-	guard_chained_irq(chip, desc);
+	chained_irq_enter(chip, desc);
 
 	cause = readl_relaxed(mpic->per_cpu + MPIC_PPI_CAUSE);
 	cpuid = cpu_logical_map(smp_processor_id());
@@ -696,6 +696,8 @@ static void mpic_handle_cascade_irq(struct irq_desc *desc)
 
 		generic_handle_domain_irq(mpic->domain, i);
 	}
+
+	chained_irq_exit(chip, desc);
 }
 
 static void __exception_irq_entry mpic_handle_irq(struct pt_regs *regs)

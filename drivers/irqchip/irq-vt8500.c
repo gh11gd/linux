@@ -192,8 +192,9 @@ static void vt8500_handle_irq_chained(struct irq_desc *desc)
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 	struct vt8500_irq_data *intc = d->host_data;
 
-	guard_chained_irq(chip, desc);
+	chained_irq_enter(chip, desc);
 	vt8500_handle_irq_common(intc);
+	chained_irq_exit(chip, desc);
 }
 
 static int __init vt8500_irq_init(struct device_node *node,

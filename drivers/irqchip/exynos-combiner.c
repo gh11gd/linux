@@ -68,18 +68,21 @@ static void combiner_handle_cascade_irq(struct irq_desc *desc)
 	unsigned long status;
 	int ret;
 
-	guard_chained_irq(chip, desc);
+	chained_irq_enter(chip, desc);
 
 	status = readl_relaxed(chip_data->base + COMBINER_INT_STATUS);
 	status &= chip_data->irq_mask;
 
 	if (status == 0)
-		return;
+		goto out;
 
 	combiner_irq = chip_data->hwirq_offset + __ffs(status);
 	ret = generic_handle_domain_irq(combiner_irq_domain, combiner_irq);
 	if (unlikely(ret))
 		handle_bad_irq(desc);
+
+ out:
+	chained_irq_exit(chip, desc);
 }
 
 #ifdef CONFIG_SMP

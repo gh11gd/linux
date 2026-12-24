@@ -40,7 +40,7 @@ static void ls1x_chained_handle_irq(struct irq_desc *desc)
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 	u32 pending;
 
-	guard_chained_irq(chip, desc);
+	chained_irq_enter(chip, desc);
 	pending = readl(priv->intc_base + LS_REG_INTC_STATUS) &
 			readl(priv->intc_base + LS_REG_INTC_EN);
 
@@ -53,6 +53,8 @@ static void ls1x_chained_handle_irq(struct irq_desc *desc)
 		generic_handle_domain_irq(priv->domain, bit);
 		pending &= ~BIT(bit);
 	}
+
+	chained_irq_exit(chip, desc);
 }
 
 static void ls_intc_set_bit(struct irq_chip_generic *gc,

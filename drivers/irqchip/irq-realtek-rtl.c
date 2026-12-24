@@ -163,17 +163,20 @@ static void realtek_irq_dispatch(struct irq_desc *desc)
 	unsigned long pending;
 	unsigned int hw_irq;
 
-	guard_chained_irq(chip, desc);
+	chained_irq_enter(chip, desc);
 	pending = readl_be(REG(cpu, RTL_ICTL_GIMR)) &
 		  readl_be(REG(cpu, RTL_ICTL_GISR)) & output->mask;
 
 	if (unlikely(!pending)) {
 		spurious_interrupt();
-		return;
+		goto out;
 	}
 
 	for_each_set_bit(hw_irq, &pending, RTL_ICTL_NUM_INPUTS)
 		generic_handle_domain_irq(output->domain, hw_irq);
+
+out:
+	chained_irq_exit(chip, desc);
 }
 
 static int __init realtek_setup_parents(struct device_node *node)

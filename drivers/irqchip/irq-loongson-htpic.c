@@ -32,7 +32,7 @@ static void htpic_irq_dispatch(struct irq_desc *desc)
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 	uint32_t pending;
 
-	guard_chained_irq(chip, desc);
+	chained_irq_enter(chip, desc);
 	pending = readl(priv->base);
 	/* Ack all IRQs at once, otherwise IRQ flood might happen */
 	writel(pending, priv->base);
@@ -51,6 +51,7 @@ static void htpic_irq_dispatch(struct irq_desc *desc)
 		generic_handle_domain_irq(priv->domain, bit);
 		pending &= ~BIT(bit);
 	}
+	chained_irq_exit(chip, desc);
 }
 
 static void htpic_reg_init(void)

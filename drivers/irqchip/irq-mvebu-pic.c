@@ -107,10 +107,12 @@ static void mvebu_pic_handle_cascade_irq(struct irq_desc *desc)
 	unsigned long irqmap, irqn;
 
 	irqmap = readl_relaxed(pic->base + PIC_CAUSE);
-	guard_chained_irq(chip, desc);
+	chained_irq_enter(chip, desc);
 
 	for_each_set_bit(irqn, &irqmap, BITS_PER_LONG)
 		generic_handle_domain_irq(pic->domain, irqn);
+
+	chained_irq_exit(chip, desc);
 }
 
 static void mvebu_pic_enable_percpu_irq(void *data)
