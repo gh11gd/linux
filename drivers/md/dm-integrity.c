@@ -3852,12 +3852,10 @@ static void dm_integrity_postsuspend(struct dm_target *ti)
 #if 1
 		/* set to 0 to test bitmap replay code */
 		init_journal(ic, 0, ic->journal_sections, 0);
-		if (!dm_integrity_failed(ic)) {
-			ic->sb->flags &= ~cpu_to_le32(SB_FLAG_DIRTY_BITMAP);
-			r = sync_rw_sb(ic, REQ_OP_WRITE | REQ_FUA);
-			if (unlikely(r))
-				dm_integrity_io_error(ic, "writing superblock", r);
-		}
+		ic->sb->flags &= ~cpu_to_le32(SB_FLAG_DIRTY_BITMAP);
+		r = sync_rw_sb(ic, REQ_OP_WRITE | REQ_FUA);
+		if (unlikely(r))
+			dm_integrity_io_error(ic, "writing superblock", r);
 #endif
 	}
 
@@ -3867,8 +3865,8 @@ static void dm_integrity_postsuspend(struct dm_target *ti)
 }
 
 /*
- * Outside recovery mode, resume re-reads the superblock to pick up the
- * flags and the recalculate position. The geometry described by the
+ * The superblock is re-read from the device on every resume, so that we pick
+ * up the flags and the recalculate position. The geometry described by the
  * superblock must not change though - the in-memory structures (and the
  * journal in particular) were sized according to the superblock that was
  * validated in the constructor. Reject a superblock that was modified behind
@@ -3924,9 +3922,6 @@ static void dm_integrity_resume(struct dm_target *ti)
 
 	ic->wrote_to_journal = false;
 
-	if (ic->mode == 'R')
-		goto skip_writes;
-
 	flags = ic->sb->flags & cpu_to_le32(SB_FLAG_RECALCULATING);
 	if (ic->discard_keyed)
 		flags |= cpu_to_le32(SB_FLAG_DISCARD_KEYED);
@@ -3946,13 +3941,8 @@ static void dm_integrity_resume(struct dm_target *ti)
 		goto skip_writes;
 	}
 
-	if (unlikely(!ic->recalc_wq &&
-		     (ic->sb->flags & cpu_to_le32(SB_FLAG_RECALCULATING)))) {
-		memcpy(ic->sb, ic->sb_copy, sizeof(struct superblock));
-		DMERR("Recalculate requested, but internal_hash is not used");
-		dm_integrity_io_error(ic, "inconsistent superblock", -EINVAL);
+	if (ic->mode == 'R')
 		goto skip_writes;
-	}
 
 	if ((ic->sb->flags & flags) != flags) {
 		ic->sb->flags |= flags;

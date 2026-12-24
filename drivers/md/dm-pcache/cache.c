@@ -184,7 +184,7 @@ err:
 	return ret;
 }
 
-void cache_exit(struct pcache_cache *cache)
+static void cache_exit(struct pcache_cache *cache)
 {
 	kvfree(cache->seg_map);
 	kvfree(cache->segments);
@@ -454,7 +454,7 @@ void pcache_cache_stop(struct dm_pcache *pcache)
 	if (cache->req_key_tree.n_subtrees)
 		cache_destroy_req_keys(cache);
 
-	/* cache_exit() is called from dm_pcache_dtr() after backing_dev_stop(). */
+	cache_exit(cache);
 }
 
 struct workqueue_struct *cache_get_wq(struct pcache_cache *cache)

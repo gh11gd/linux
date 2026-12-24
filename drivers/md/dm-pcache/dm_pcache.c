@@ -364,7 +364,6 @@ static void dm_pcache_dtr(struct dm_target *ti)
 
 	pcache_cache_stop(pcache);
 	backing_dev_stop(pcache);
-	cache_exit(&pcache->cache);
 	cache_dev_stop(pcache);
 
 	pcache_destroy_args(pcache);
@@ -425,11 +424,7 @@ static void dm_pcache_status(struct dm_target *ti, status_type_t type,
 		       cache->key_tail.seg_off);
 		break;
 	case STATUSTYPE_TABLE:
-		/*
-		 * Must be re-loadable by pcache_parse_args(), which accepts
-		 * "data_crc", not "crc".
-		 */
-		DMEMIT("%s %s 4 cache_mode writeback data_crc %s",
+		DMEMIT("%s %s 4 cache_mode writeback crc %s",
 		       cache_dev->dm_dev->name,
 		       backing_dev->dm_dev->name,
 		       cache_data_crc_on(cache) ? "true" : "false");
