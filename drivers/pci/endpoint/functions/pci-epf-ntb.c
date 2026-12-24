@@ -81,7 +81,6 @@ struct epf_ntb {
 	u64 mws_size[MAX_MW];
 	struct config_group group;
 	struct epf_ntb_epc *epc[2];
-	bool is_bound;
 };
 
 #define to_epf_ntb(epf_group) container_of((epf_group), struct epf_ntb, group)
@@ -959,13 +958,9 @@ static void epf_ntb_config_spad_bar_free(struct epf_ntb *ntb)
 	epf = ntb->epf;
 	for (type = PRIMARY_INTERFACE; type <= SECONDARY_INTERFACE; type++) {
 		ntb_epc = ntb->epc[type];
-		if (!ntb_epc)
-			continue;
 		barno = ntb_epc->epf_ntb_bar[BAR_CONFIG];
-		if (ntb_epc->reg) {
+		if (ntb_epc->reg)
 			pci_epf_free_space(epf, ntb_epc->reg, barno, type);
-			ntb_epc->reg = NULL;
-		}
 	}
 }
 
@@ -1759,9 +1754,7 @@ static void epf_ntb_epc_cleanup_interface(struct epf_ntb *ntb,
 		return;
 
 	ntb_epc = ntb->epc[type];
-	if (!ntb_epc)
-		return;
-	cancel_delayed_work_sync(&ntb_epc->cmd_handler);
+	cancel_delayed_work(&ntb_epc->cmd_handler);
 	epf_ntb_db_mw_bar_cleanup(ntb, type);
 	epf_ntb_peer_spad_bar_clear(ntb_epc);
 	epf_ntb_config_sspad_bar_clear(ntb_epc);
@@ -1863,7 +1856,6 @@ static int epf_ntb_bind(struct pci_epf *epf)
 	}
 
 	epf_set_drvdata(epf, ntb);
-	ntb->is_bound = true;
 
 	return 0;
 
@@ -1883,10 +1875,6 @@ static void epf_ntb_unbind(struct pci_epf *epf)
 {
 	struct epf_ntb *ntb = epf_get_drvdata(epf);
 
-	if (!ntb->is_bound)
-		return;
-
-	ntb->is_bound = false;
 	epf_ntb_epc_cleanup(ntb);
 	epf_ntb_config_spad_bar_free(ntb);
 }
@@ -1996,7 +1984,7 @@ CONFIGFS_ATTR(epf_ntb_, mw2);
 CONFIGFS_ATTR(epf_ntb_, mw3);
 CONFIGFS_ATTR(epf_ntb_, mw4);
 
-static const struct configfs_attribute *const epf_ntb_attrs[] = {
+static struct configfs_attribute *epf_ntb_attrs[] = {
 	&epf_ntb_attr_spad_count,
 	&epf_ntb_attr_db_count,
 	&epf_ntb_attr_num_mws,
@@ -2008,7 +1996,7 @@ static const struct configfs_attribute *const epf_ntb_attrs[] = {
 };
 
 static const struct config_item_type ntb_group_type = {
-	.ct_attrs_const	= epf_ntb_attrs,
+	.ct_attrs	= epf_ntb_attrs,
 	.ct_owner	= THIS_MODULE,
 };
 

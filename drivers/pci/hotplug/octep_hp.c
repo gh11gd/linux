@@ -52,7 +52,7 @@ struct octep_hp_slot {
 struct octep_hp_intr_info {
 	enum octep_hp_intr_type type;
 	int number;
-	char name[24];
+	char name[16];
 };
 
 struct octep_hp_controller {
@@ -79,7 +79,7 @@ static void octep_hp_enable_pdev(struct octep_hp_controller *hp_ctrl,
 	/* Scan the device and add it to the bus */
 	hp_slot->hp_pdev = pci_scan_single_device(hp_ctrl->pdev->bus,
 						  hp_slot->hp_devfn);
-	pci_assign_unassigned_bus_resources(hp_ctrl->pdev->bus);
+	pci_bus_assign_resources(hp_ctrl->pdev->bus);
 	pci_bus_add_device(hp_slot->hp_pdev);
 
 	dev_dbg(&hp_slot->hp_pdev->dev, "Enabled slot %s\n",

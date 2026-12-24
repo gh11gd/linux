@@ -4,7 +4,6 @@
  */
 #include <linux/bitfield.h>
 #include <linux/clk.h>
-#include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
@@ -787,7 +786,7 @@ static int aspeed_pcie_port_init(struct aspeed_pcie_port *port)
 static void aspeed_host_reset(struct aspeed_pcie *pcie)
 {
 	reset_control_assert(pcie->h2xrst);
-	fsleep(ASPEED_RESET_RC_WAIT_MS * USEC_PER_MSEC);
+	mdelay(ASPEED_RESET_RC_WAIT_MS);
 	reset_control_deassert(pcie->h2xrst);
 }
 
@@ -1105,6 +1104,7 @@ static struct platform_driver aspeed_pcie_driver = {
 		.name = "aspeed-pcie",
 		.of_match_table = aspeed_pcie_of_match,
 		.suppress_bind_attrs = true,
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe = aspeed_pcie_probe,
 };

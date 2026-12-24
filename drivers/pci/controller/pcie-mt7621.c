@@ -361,7 +361,6 @@ static int mt7621_pcie_init_ports(struct mt7621_pcie *pcie)
 		err = mt7621_pcie_init_port(port);
 		if (err) {
 			dev_err(dev, "initializing port %d failed\n", slot);
-			reset_control_put(port->pcie_rst);
 			list_del(&port->list);
 		}
 	}
@@ -511,11 +510,7 @@ static int mt7621_pcie_probe(struct platform_device *pdev)
 		goto remove_resets;
 	}
 
-	err = mt7621_pcie_register_host(bridge);
-	if (err)
-		goto remove_resets;
-
-	return 0;
+	return mt7621_pcie_register_host(bridge);
 
 remove_resets:
 	list_for_each_entry(port, &pcie->ports, list)

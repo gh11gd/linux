@@ -275,16 +275,21 @@ static int __pci_host_common_d3cold_possible(struct pci_dev *pdev,
 		return 0;
 
 	if (pdev->current_state != PCI_D3hot)
-		*flags &= ~PCI_HOST_D3COLD_ALLOWED;
+		goto exit;
 
 	if (device_may_wakeup(&pdev->dev)) {
-		if (pci_pme_capable(pdev, PCI_D3cold))
-			*flags |= PCI_HOST_PME_D3COLD_CAPABLE;
+		if (!pci_pme_capable(pdev, PCI_D3cold))
+			goto exit;
 		else
-			*flags &= ~PCI_HOST_D3COLD_ALLOWED;
+			*flags |= PCI_HOST_PME_D3COLD_CAPABLE;
 	}
 
 	return 0;
+
+exit:
+	*flags &= ~PCI_HOST_D3COLD_ALLOWED;
+
+	return -EOPNOTSUPP;
 }
 
 /**
