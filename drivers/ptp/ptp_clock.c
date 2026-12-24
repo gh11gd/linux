@@ -453,10 +453,7 @@ struct ptp_clock *ptp_clock_register(struct ptp_clock_info *info,
 	ptp->debugfs_root = debugfs_create_dir(debugfsname, NULL);
 
 	/* Create a posix clock and link it to the device. */
-	err = posix_clock_register_subclass(&ptp->clock, &ptp->dev,
-					    ptp->is_virtual_clock ?
-					    PTP_LOCK_VIRTUAL :
-					    PTP_LOCK_PHYSICAL);
+	err = posix_clock_register(&ptp->clock, &ptp->dev);
 	if (err) {
 		if (ptp->pps_source)
 			pps_unregister_source(ptp->pps_source);

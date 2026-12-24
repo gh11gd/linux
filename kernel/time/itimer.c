@@ -36,7 +36,7 @@ static struct timespec64 itimer_get_remtime(struct hrtimer *timer)
 	 * then we return 0 - which is correct.
 	 */
 	if (hrtimer_active(timer)) {
-		if (rem < NSEC_PER_USEC)
+		if (rem <= 0)
 			rem = NSEC_PER_USEC;
 	} else
 		rem = 0;
