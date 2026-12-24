@@ -9,7 +9,6 @@
 #ifndef __RISCV_KVM_HOST_H__
 #define __RISCV_KVM_HOST_H__
 
-#include <linux/cpumask.h>
 #include <linux/types.h>
 #include <linux/kvm.h>
 #include <linux/kvm_types.h>
@@ -186,9 +185,6 @@ struct kvm_vcpu_arch {
 
 	/* ISA feature bits (similar to MISA) */
 	DECLARE_BITMAP(isa, RISCV_ISA_EXT_MAX);
-
-	/* Sanitize TLB host CPU mask */
-	cpumask_t tlb_sanitize_mask;
 
 	/* Vendor, Arch, and Implementation details */
 	unsigned long mvendorid;

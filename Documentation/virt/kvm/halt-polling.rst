@@ -22,7 +22,7 @@ savings of not invoking the scheduler are distinguishable.
 
 The generic halt polling code is implemented in:
 
-	virt/kvm/kvm_main.c: kvm_vcpu_halt()
+	virt/kvm/kvm_main.c: kvm_vcpu_block()
 
 The powerpc kvm-hv specific case is implemented in:
 

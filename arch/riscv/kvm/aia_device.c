@@ -293,9 +293,6 @@ static int aia_init(struct kvm *kvm)
 	if (ret)
 		return ret;
 
-	/* Initialize HART index to VCPU pointer xArray */
-	xa_init(&aia->hart_index_to_vcpu);
-
 	/* Iterate over each VCPU */
 	kvm_for_each_vcpu(idx, vcpu, kvm) {
 		vaia = &vcpu->arch.aia_context;
@@ -325,12 +322,6 @@ static int aia_init(struct kvm *kvm)
 		vaia->hart_index = aia_imsic_hart_index(aia,
 							vaia->imsic_addr);
 
-		/* Update HART index to VCPU xArray */
-		ret = xa_insert(&aia->hart_index_to_vcpu, vaia->hart_index,
-				vcpu, GFP_KERNEL);
-		if (ret)
-			goto fail_cleanup_imsics;
-
 		/* Initialize IMSIC for this VCPU */
 		ret = kvm_riscv_vcpu_aia_imsic_init(vcpu);
 		if (ret)
@@ -349,7 +340,6 @@ fail_cleanup_imsics:
 			continue;
 		kvm_riscv_vcpu_aia_imsic_cleanup(vcpu);
 	}
-	xa_destroy(&aia->hart_index_to_vcpu);
 	kvm_riscv_aia_aplic_cleanup(kvm);
 	return ret;
 }
@@ -608,26 +598,30 @@ void kvm_riscv_vcpu_aia_deinit(struct kvm_vcpu *vcpu)
 int kvm_riscv_aia_inject_msi_by_id(struct kvm *kvm, u32 hart_index,
 				   u32 guest_index, u32 iid)
 {
+	unsigned long idx;
 	struct kvm_vcpu *vcpu;
-	struct kvm_aia *aia = &kvm->arch.aia;
 
 	/* Proceed only if AIA was initialized successfully */
 	if (!kvm_riscv_aia_initialized(kvm))
 		return -EBUSY;
 
-	/* Translate HART index to VCPU pointer */
-	vcpu = xa_load(&aia->hart_index_to_vcpu, hart_index);
-	if (!vcpu)
-		return 0;
+	/* Inject MSI to matching VCPU */
+	kvm_for_each_vcpu(idx, vcpu, kvm) {
+		if (vcpu->arch.aia_context.hart_index == hart_index)
+			return kvm_riscv_vcpu_aia_imsic_inject(vcpu,
+							       guest_index,
+							       0, iid);
+	}
 
-	return kvm_riscv_vcpu_aia_imsic_inject(vcpu, guest_index, 0, iid);
+	return 0;
 }
 
 int kvm_riscv_aia_inject_msi(struct kvm *kvm, struct kvm_msi *msi)
 {
 	gpa_t tppn, ippn;
+	unsigned long idx;
 	struct kvm_vcpu *vcpu;
-	u32 g, toff, iid = msi->data, hart_index;
+	u32 g, toff, iid = msi->data;
 	struct kvm_aia *aia = &kvm->arch.aia;
 	gpa_t target = (((gpa_t)msi->address_hi) << 32) | msi->address_lo;
 
@@ -642,17 +636,18 @@ int kvm_riscv_aia_inject_msi(struct kvm *kvm, struct kvm_msi *msi)
 	g = tppn & (BIT(aia->nr_guest_bits) - 1);
 	tppn &= ~((gpa_t)(BIT(aia->nr_guest_bits) - 1));
 
-	/* Translate target address to VCPU pointer */
-	hart_index = aia_imsic_hart_index(aia, target);
-	vcpu = xa_load(&aia->hart_index_to_vcpu, hart_index);
-	if (!vcpu)
-		return 0;
+	/* Inject MSI to matching VCPU */
+	kvm_for_each_vcpu(idx, vcpu, kvm) {
+		ippn = vcpu->arch.aia_context.imsic_addr >>
+					IMSIC_MMIO_PAGE_SHIFT;
+		if (ippn == tppn) {
+			toff = target & (IMSIC_MMIO_PAGE_SZ - 1);
+			return kvm_riscv_vcpu_aia_imsic_inject(vcpu, g,
+							       toff, iid);
+		}
+	}
 
-	ippn = vcpu->arch.aia_context.imsic_addr >> IMSIC_MMIO_PAGE_SHIFT;
-	if (ippn != tppn)
-		return 0;
-	toff = target & (IMSIC_MMIO_PAGE_SZ - 1);
-	return kvm_riscv_vcpu_aia_imsic_inject(vcpu, g, toff, iid);
+	return 0;
 }
 
 int kvm_riscv_aia_inject_irq(struct kvm *kvm, unsigned int irq, bool level)
@@ -693,14 +688,9 @@ void kvm_riscv_aia_init_vm(struct kvm *kvm)
 
 void kvm_riscv_aia_destroy_vm(struct kvm *kvm)
 {
-	struct kvm_aia *aia = &kvm->arch.aia;
-
 	/* Proceed only if AIA was initialized successfully */
 	if (!kvm_riscv_aia_initialized(kvm))
 		return;
-
-	/* Cleanup HART index to VCPU pointer xArray */
-	xa_destroy(&aia->hart_index_to_vcpu);
 
 	/* Cleanup APLIC context */
 	kvm_riscv_aia_aplic_cleanup(kvm);
