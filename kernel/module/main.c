@@ -61,7 +61,6 @@
 #include <linux/debugfs.h>
 #include <linux/execmem.h>
 #include <linux/error-injection.h>
-#include <linux/kthread.h>
 #include <uapi/linux/module.h>
 #include "internal.h"
 
@@ -966,9 +965,9 @@ void module_put(struct module *module)
 	int ret;
 
 	if (module) {
-		trace_module_put(module, _RET_IP_);
 		ret = atomic_dec_if_positive(&module->refcnt);
 		WARN_ON(ret < 0);	/* Failed to put refcount */
+		trace_module_put(module, _RET_IP_);
 	}
 }
 EXPORT_SYMBOL(module_put);
@@ -2422,33 +2421,24 @@ static int elf_validity_cache_strtab(struct load_info *info)
 }
 
 /*
- * Check the ELF module passed in from userspace against our expectations, and
- * cache useful variables for further processing as we go.
+ * Check userspace passed ELF module against our expectations, and cache
+ * useful variables for further processing as we go.
  *
- * Loading a module is a privileged operation. The ELF metadata can normally be
- * trusted, just as the module code itself is expected to be correct. These
- * checks are intended to catch accidental corruption and basic violations of
- * the ELF format, rather than to provide exhaustive validation. The only
- * requirement is that enough of the ELF data is validated for the module loader
- * to safely reach the blacklist check without crashing on a corrupted module
- * file. This allows a broken module to be blacklisted and prevented from
- * loading.
+ * This does basic validity checks against section offsets and sizes, the
+ * section name string table, and the indices used for it (sh_name).
  *
- * The checks cover the ELF header, section offsets and sizes, section-name and
- * symbol string tables, offsets into those tables, and selected
- * section-specific constraints.
+ * As a last step, since we're already checking the ELF sections we cache
+ * useful variables which will be used later for our convenience:
  *
- * While validating, cache the following for later use:
+ * 	o pointers to section headers
+ * 	o cache the modinfo symbol section
+ * 	o cache the string symbol section
+ * 	o cache the module section
  *
- * * pointers to the section headers and section-name string table
- * * indices of relevant sections, including .modinfo, the symbol table, the
- *   symbol string table, the module section, and version sections
- * * a pointer to the symbol string table
- *
- * Finally, set info->mod to point to the temporary module struct within
- * info->hdr. The final copy of the module struct will be allocated in
- * move_module(). Any modifications to the temporary copy will be carried over
- * to the final one.
+ * As a last step we set info->mod to the temporary copy of the module in
+ * info->hdr. The final one will be allocated in move_module(). Any
+ * modifications we make to our copy of the module will be carried over
+ * to the final minted module.
  */
 static int elf_validity_cache_copy(struct load_info *info, int flags)
 {

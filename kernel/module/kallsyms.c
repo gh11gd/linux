@@ -482,7 +482,7 @@ static unsigned long __find_kallsyms_symbol_value(struct module *mod, const char
 static unsigned long __module_kallsyms_lookup_name(const char *name)
 {
 	struct module *mod;
-	const char *colon;
+	char *colon;
 
 	colon = strnchr(name, MODULE_NAME_LEN, ':');
 	if (colon) {
