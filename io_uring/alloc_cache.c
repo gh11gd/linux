@@ -10,7 +10,7 @@ void io_alloc_cache_free(struct io_alloc_cache *cache,
 	if (!cache->entries)
 		return;
 
-	while (io_alloc_cache_get(cache, &entry))
+	while ((entry = io_alloc_cache_get(cache)) != NULL)
 		free(entry);
 
 	kvfree(cache->entries);
@@ -22,8 +22,7 @@ bool io_alloc_cache_init(struct io_alloc_cache *cache,
 			 unsigned max_nr, unsigned int size,
 			 unsigned int init_bytes)
 {
-	cache->entries = kvmalloc_array(max_nr, sizeof(void *),
-				      GFP_KERNEL_ACCOUNT);
+	cache->entries = kvmalloc_array(max_nr, sizeof(void *), GFP_KERNEL);
 	if (!cache->entries)
 		return true;
 

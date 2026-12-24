@@ -235,9 +235,9 @@ static void io_fail_links(struct io_kiocb *req)
 
 	while (link) {
 		if (ignore_cqes)
-			io_req_set_flags(link, REQ_F_CQE_SKIP);
+			link->flags |= REQ_F_CQE_SKIP;
 		else
-			io_req_clear_flags(link, REQ_F_CQE_SKIP);
+			link->flags &= ~REQ_F_CQE_SKIP;
 		trace_io_uring_fail_link(req, link);
 		link = link->link;
 	}
@@ -263,7 +263,7 @@ void io_disarm_next(struct io_kiocb *req)
 
 	if (req->flags & REQ_F_ARM_LTIMEOUT) {
 		link = req->link;
-		io_req_clear_flags(req, REQ_F_ARM_LTIMEOUT);
+		req->flags &= ~REQ_F_ARM_LTIMEOUT;
 		if (link && link->opcode == IORING_OP_LINK_TIMEOUT) {
 			io_remove_next_linked(req);
 			io_req_queue_tw_complete(link, -ECANCELED);
@@ -595,6 +595,8 @@ int io_timeout_remove(struct io_kiocb *req, unsigned int issue_flags)
 		raw_spin_unlock_irq(&ctx->timeout_lock);
 	}
 
+	if (ret < 0)
+		req_set_fail(req);
 	io_req_set_res(req, ret, 0);
 	return IOU_COMPLETE;
 }
@@ -642,7 +644,7 @@ static int __io_timeout_prep(struct io_kiocb *req,
 
 	if (WARN_ON_ONCE(req_has_async_data(req)))
 		return -EFAULT;
-	data = io_uring_alloc_async_data(req);
+	data = io_uring_alloc_async_data(NULL, req);
 	if (!data)
 		return -ENOMEM;
 	data->req = req;
@@ -662,7 +664,7 @@ static int __io_timeout_prep(struct io_kiocb *req,
 		if (link->last->opcode == IORING_OP_LINK_TIMEOUT)
 			return -EINVAL;
 		timeout->head = link->last;
-		io_req_set_flags(link->last, REQ_F_ARM_LTIMEOUT);
+		link->last->flags |= REQ_F_ARM_LTIMEOUT;
 		hrtimer_setup(&data->timer, io_link_timeout_fn, io_timeout_get_clock(data),
 			      data->mode);
 	} else {

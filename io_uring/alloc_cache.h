@@ -21,7 +21,7 @@ void *io_cache_alloc_new(struct io_alloc_cache *cache, gfp_t gfp);
 static inline bool io_alloc_cache_put(struct io_alloc_cache *cache,
 				      void *entry)
 {
-	if (likely(cache->nr_cached < cache->max_cached)) {
+	if (cache->nr_cached < cache->max_cached) {
 		if (!kasan_mempool_poison_object(entry))
 			return false;
 		cache->entries[cache->nr_cached++] = entry;
@@ -30,10 +30,9 @@ static inline bool io_alloc_cache_put(struct io_alloc_cache *cache,
 	return false;
 }
 
-static inline bool io_alloc_cache_get(struct io_alloc_cache *cache,
-				      void **entry_out)
+static inline void *io_alloc_cache_get(struct io_alloc_cache *cache)
 {
-	if (likely(cache->nr_cached)) {
+	if (cache->nr_cached) {
 		void *entry = cache->entries[--cache->nr_cached];
 
 		/*
@@ -46,20 +45,20 @@ static inline bool io_alloc_cache_get(struct io_alloc_cache *cache,
 		if (cache->init_clear)
 			memset(entry, 0, cache->init_clear);
 #endif
-		*entry_out = entry;
-		return true;
+		return entry;
 	}
 
-	return false;
+	return NULL;
 }
 
-static inline bool io_cache_alloc(struct io_alloc_cache *cache, gfp_t gfp,
-				  void **obj)
+static inline void *io_cache_alloc(struct io_alloc_cache *cache, gfp_t gfp)
 {
-	if (io_alloc_cache_get(cache, obj))
-		return true;
-	*obj = io_cache_alloc_new(cache, gfp);
-	return *obj;
+	void *obj;
+
+	obj = io_alloc_cache_get(cache);
+	if (obj)
+		return obj;
+	return io_cache_alloc_new(cache, gfp);
 }
 
 static inline void io_cache_free(struct io_alloc_cache *cache, void *obj)
