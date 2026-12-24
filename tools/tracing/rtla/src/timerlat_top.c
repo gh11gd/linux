@@ -515,25 +515,23 @@ static int
 timerlat_top_bpf_main_loop(struct osnoise_tool *tool)
 {
 	const struct common_params *params = tool->params;
-	int sleep_time, retval, wait_retval;
+	int retval, wait_retval;
 
-	if (params->quiet || params->aa_only) {
-		/* There is no data to periodically refresh */
-		sleep_time = -1;
-	} else {
-		sleep_time = params->sleep_time;
+	if (params->aa_only) {
+		/* Auto-analysis only, just wait for stop tracing */
+		timerlat_bpf_wait(-1);
+		return 0;
 	}
 
 	/* Pull and display data in a loop */
 	while (!stop_tracing) {
-		wait_retval = timerlat_bpf_wait(sleep_time);
+		wait_retval = timerlat_bpf_wait(params->quiet ? -1 :
+						params->sleep_time);
 
-		if (!params->aa_only) {
-			retval = timerlat_top_bpf_pull_data(tool);
-			if (retval) {
-				err_msg("Error pulling BPF data\n");
-				return retval;
-			}
+		retval = timerlat_top_bpf_pull_data(tool);
+		if (retval) {
+			err_msg("Error pulling BPF data\n");
+			return retval;
 		}
 
 		if (!params->quiet)

@@ -116,20 +116,19 @@ check_with_osnoise_options() {
 	# Do the same as "check", but with pre-set tracefs options.
 	# Resets osnoise first, then writes the given tracefs option=value
 	# pairs before running the check with NO_RESET_OSNOISE=1.
-	# Arguments: test_name command exit_code expected_output unexpected_output [path=value ...]
+	# Arguments: test_name command exit_code expected_output [path=value ...]
 	# Each path is relative to /sys/kernel/tracing/
 	local arg1=$1
 	local arg2=$2
 	local arg3=$3
 	local arg4=$4
-	local arg5=$5
 	local opt option value
 
 	# Apply tracefs options (if not dry run)
 	if [ -n "$TEST_COUNT" ]
 	then
 		[ "$NO_RESET_OSNOISE" == 1 ] || reset_osnoise
-		shift 5
+		shift 4
 		for opt in "$@"
 		do
 			[ -z "$opt" ] && continue
@@ -144,7 +143,7 @@ check_with_osnoise_options() {
 		done
 	fi
 
-	NO_RESET_OSNOISE=1 check "$arg1" "$arg2" "$arg3" "$arg4" "$arg5"
+	NO_RESET_OSNOISE=1 check "$arg1" "$arg2" "$arg3" "$arg4"
 }
 
 check_top_hist() {
