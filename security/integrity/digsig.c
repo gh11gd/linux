@@ -12,6 +12,7 @@
 #include <linux/cred.h>
 #include <linux/kernel_read_file.h>
 #include <linux/key-type.h>
+#include <linux/digsig.h>
 #include <linux/vmalloc.h>
 #include <crypto/public_key.h>
 #include <keys/system_keyring.h>
@@ -72,8 +73,8 @@ int integrity_digsig_verify(const unsigned int id, const char *sig, int siglen,
 	switch (sig[1]) {
 	case 1:
 		/* v1 API expect signature without xattr type */
-		return integrity_digsig_v1_verify(keyring, sig + 1, siglen - 1,
-						  digest, digestlen);
+		return digsig_verify(keyring, sig + 1, siglen - 1, digest,
+				     digestlen);
 	case 2: /* regular file data hash based signature */
 		return asymmetric_verify(keyring, sig, siglen, digest,
 					    digestlen);

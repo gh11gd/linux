@@ -7,7 +7,6 @@
 #ifndef _LINUX_BTT_H
 #define _LINUX_BTT_H
 
-#include <linux/cache.h>
 #include <linux/types.h>
 
 #define BTT_SIG_LEN 16
@@ -123,8 +122,11 @@ struct free_entry {
 };
 
 struct aligned_lock {
-	spinlock_t lock;
-} ____cacheline_aligned_in_smp;
+	union {
+		spinlock_t lock;
+		u8 cacheline_padding[L1_CACHE_BYTES];
+	};
+};
 
 /**
  * struct arena_info - handle for an arena

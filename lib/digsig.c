@@ -7,40 +7,21 @@
  * Dmitry Kasatkin <dmitry.kasatkin@nokia.com>
  *                 <dmitry.kasatkin@intel.com>
  *
- * IMA/EVM v1 signature format (obsolete): RSA PKCS#1 v1.5 with SHA-1
+ * File: sign.c
+ *	implements signature (RSA) verification
+ *	pkcs decoding is based on LibTomCrypt code
  */
 
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+
 #include <linux/err.h>
+#include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/key.h>
 #include <crypto/sha1.h>
 #include <keys/user-type.h>
 #include <linux/mpi.h>
-
-#include "integrity.h"
-
-enum pubkey_algo {
-	PUBKEY_ALGO_RSA,
-	PUBKEY_ALGO_MAX,
-};
-
-struct pubkey_hdr {
-	uint8_t		version;	/* key format version */
-	uint32_t	timestamp;	/* key made, always 0 for now */
-	uint8_t		algo;
-	uint8_t		nmpi;
-	char		mpi[];
-} __packed;
-
-struct signature_hdr {
-	uint8_t		version;	/* signature format version */
-	uint32_t	timestamp;	/* signature made */
-	uint8_t		algo;
-	uint8_t		hash;
-	uint8_t		keyid[8];
-	uint8_t		nmpi;
-	char		mpi[];
-} __packed;
+#include <linux/digsig.h>
 
 static const char *pkcs_1_v1_5_decode_emsa(const unsigned char *msg,
 						unsigned long  msglen,
@@ -150,17 +131,6 @@ static int digsig_verify_rsa(struct key *key,
 	in = mpi_read_from_buffer(sig, &nret);
 	if (IS_ERR(in)) {
 		err = PTR_ERR(in);
-		in = NULL;
-		goto err;
-	}
-
-	if (nret != siglen) {
-		err = -EINVAL;
-		goto err;
-	}
-
-	if (mpi_cmp(in, pkey[0]) >= 0) {
-		err = -EINVAL;
 		goto err;
 	}
 
@@ -207,7 +177,7 @@ err1:
 }
 
 /**
- * integrity_digsig_v1_verify() - digital signature verification with public key
+ * digsig_verify() - digital signature verification with public key
  * @keyring:	keyring to search key in
  * @sig:	digital signature
  * @siglen:	length of the signature
@@ -221,8 +191,8 @@ err1:
  * Normally hash of the content is used as a data for this function.
  *
  */
-int integrity_digsig_v1_verify(struct key *keyring, const char *sig, int siglen,
-			       const char *data, int datalen)
+int digsig_verify(struct key *keyring, const char *sig, int siglen,
+						const char *data, int datalen)
 {
 	struct signature_hdr *sh = (struct signature_hdr *)sig;
 	struct sha1_ctx ctx;
@@ -269,3 +239,6 @@ int integrity_digsig_v1_verify(struct key *keyring, const char *sig, int siglen,
 
 	return err ? -EINVAL : 0;
 }
+EXPORT_SYMBOL_GPL(digsig_verify);
+
+MODULE_LICENSE("GPL");

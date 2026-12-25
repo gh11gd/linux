@@ -21,7 +21,6 @@
 #include <linux/kfifo.h>
 #include <linux/delay.h>
 
-#include "../../dma/dmaengine.h"
 #include "tsi721.h"
 
 #ifdef DEBUG
@@ -2737,7 +2736,7 @@ static int tsi721_setup_mport(struct tsi721_device *priv)
 	if (err) {
 		tsi_err(&pdev->dev, "Unable to get PCI IRQ %02X (err=0x%x)",
 			pdev->irq, err);
-		goto err_disable_msi;
+		return err;
 	}
 
 #ifdef CONFIG_RAPIDIO_DMA_ENGINE
@@ -2767,11 +2766,6 @@ static int tsi721_setup_mport(struct tsi721_device *priv)
 
 err_exit:
 	tsi721_free_irq(priv);
-err_disable_msi:
-	if (priv->flags & TSI721_USING_MSIX)
-		pci_disable_msix(pdev);
-	else if (priv->flags & TSI721_USING_MSI)
-		pci_disable_msi(pdev);
 	return err;
 }
 

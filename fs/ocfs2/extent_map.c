@@ -602,9 +602,9 @@ out:
 	return ret;
 }
 
-static int __ocfs2_get_clusters(struct inode *inode, u32 v_cluster,
-				u32 *p_cluster, u32 *num_clusters,
-				unsigned int *extent_flags, bool cache)
+int ocfs2_get_clusters(struct inode *inode, u32 v_cluster,
+		       u32 *p_cluster, u32 *num_clusters,
+		       unsigned int *extent_flags)
 {
 	int ret;
 	unsigned int hole_len, flags = 0;
@@ -617,12 +617,10 @@ static int __ocfs2_get_clusters(struct inode *inode, u32 v_cluster,
 		goto out;
 	}
 
-	if (cache) {
-		ret = ocfs2_extent_map_lookup(inode, v_cluster, p_cluster,
-					      num_clusters, extent_flags);
-		if (ret == 0)
-			goto out;
-	}
+	ret = ocfs2_extent_map_lookup(inode, v_cluster, p_cluster,
+				      num_clusters, extent_flags);
+	if (ret == 0)
+		goto out;
 
 	ret = ocfs2_read_inode_block(inode, &di_bh);
 	if (ret) {
@@ -652,8 +650,7 @@ static int __ocfs2_get_clusters(struct inode *inode, u32 v_cluster,
 					      p_cluster, num_clusters);
 		flags = rec.e_flags;
 
-		if (cache)
-			ocfs2_extent_map_insert_rec(inode, &rec);
+		ocfs2_extent_map_insert_rec(inode, &rec);
 	}
 
 	if (extent_flags)
@@ -662,21 +659,6 @@ static int __ocfs2_get_clusters(struct inode *inode, u32 v_cluster,
 out:
 	brelse(di_bh);
 	return ret;
-}
-
-int ocfs2_get_clusters(struct inode *inode, u32 v_cluster, u32 *p_cluster,
-		       u32 *num_clusters, unsigned int *extent_flags)
-{
-	return __ocfs2_get_clusters(inode, v_cluster, p_cluster, num_clusters,
-				    extent_flags, true);
-}
-
-int ocfs2_get_clusters_uncached(struct inode *inode, u32 v_cluster,
-				u32 *p_cluster, u32 *num_clusters,
-				unsigned int *extent_flags)
-{
-	return __ocfs2_get_clusters(inode, v_cluster, p_cluster, num_clusters,
-				    extent_flags, false);
 }
 
 /*

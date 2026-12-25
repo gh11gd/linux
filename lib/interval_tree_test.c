@@ -48,8 +48,7 @@ static void init(void)
 
 	for (i = 0; i < nnodes; i++) {
 		u32 b = (prandom_u32_state(&rnd) >> 4) % max_endpoint;
-		/* A zero endpoint is the point [0, 0], not a divisor. */
-		u32 a = b ? (prandom_u32_state(&rnd) >> 4) % b : 0;
+		u32 a = (prandom_u32_state(&rnd) >> 4) % b;
 
 		nodes[i].start = a;
 		nodes[i].last = b;
@@ -166,8 +165,7 @@ static int intersection_range_check(void)
 				last = ULONG_MAX;
 			} else {
 				last = (prandom_u32_state(&rnd) >> 4) % max_endpoint;
-				/* A zero endpoint is the point [0, 0], not a divisor. */
-				start = last ? (prandom_u32_state(&rnd) >> 4) % last : 0;
+				start = (prandom_u32_state(&rnd) >> 4) % last;
 			}
 
 			/* Walk nodes to mark intersection nodes */
@@ -274,8 +272,7 @@ static int span_iteration_check(void)
 				last = ULONG_MAX;
 			} else {
 				last = (prandom_u32_state(&rnd) >> 4) % max_endpoint;
-				/* A zero endpoint is the point [0, 0], not a divisor. */
-				start = last ? (prandom_u32_state(&rnd) >> 4) % last : 0;
+				start = (prandom_u32_state(&rnd) >> 4) % last;
 			}
 
 			mas_span.first_index = start;

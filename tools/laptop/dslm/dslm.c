@@ -144,8 +144,7 @@ int main(int argc, char **argv)
     } else
 	usage();
 
-    fd = open(disk, O_RDONLY|O_NONBLOCK);
-    if (fd < 0) {
+    if (!(fd = open(disk, O_RDONLY|O_NONBLOCK))) {
 	printf("Can't open %s, because: %s\n", disk, strerror(errno));
 	exit(-1);
     }

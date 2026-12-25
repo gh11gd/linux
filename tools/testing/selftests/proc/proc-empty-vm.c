@@ -41,7 +41,6 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include <signal.h>
 
 #ifdef __amd64__
 #define TEST_VSYSCALL
@@ -504,18 +503,13 @@ int main(void)
 #endif
 		return EXIT_FAILURE;
 	} else {
-		int wstatus;
-		pid_t p;
-
-		for (;;) {
-			p = waitpid(pid, &wstatus, 0);
-			if (p == -1 && errno == EINTR)
-				continue;
-			break;
-		}
-		assert(p == pid);
-		assert(WIFSTOPPED(wstatus));
-		assert(WSTOPSIG(wstatus) == SIGSEGV);
+		/*
+		 * TODO find reliable way to signal parent that munmap(2) completed.
+		 * Child can't do it directly because it effectively doesn't exist
+		 * anymore. Looking at child's VM files isn't 100% reliable either:
+		 * due to a bug they may not become empty or empty-like.
+		 */
+		sleep(1);
 
 		if (rv == EXIT_SUCCESS) {
 			rv = test_proc_pid_maps(pid);
@@ -534,8 +528,10 @@ int main(void)
 		}
 
 		/* Cut the rope. */
-		kill(pid, SIGKILL);
+		int wstatus;
 		waitpid(pid, &wstatus, 0);
+		assert(WIFSTOPPED(wstatus));
+		assert(WSTOPSIG(wstatus) == SIGSEGV);
 	}
 
 	return rv;

@@ -49,7 +49,6 @@
 #include "squashfs_fs.h"
 #include "squashfs_fs_sb.h"
 #include "squashfs_fs_i.h"
-#include "squashfs_helpers.h"
 #include "squashfs.h"
 #include "xattr.h"
 
@@ -61,98 +60,52 @@
  * (if any) we have managed to read - the index isn't essential, just
  * quicker.
  */
-static unsigned int get_dir_index_using_name(struct super_block *sb,
+static int get_dir_index_using_name(struct super_block *sb,
 			u64 *next_block, int *next_offset, u64 index_start,
-			int index_offset, unsigned int i_count,
-			loff_t max_index, const char *name)
+			int index_offset, int i_count, const char *name)
 {
 	struct squashfs_sb_info *msblk = sb->s_fs_info;
-	s64 res;
-	int err;
-	unsigned int i, index, length = 0, size, start_block, block;
-	struct squashfs_dir_index *dir_index;
+	int i, length = 0, err;
+	unsigned int size;
+	struct squashfs_dir_index *index;
 
-	TRACE("Entered get_dir_index_using_name, i_count %u\n", i_count);
+	TRACE("Entered get_dir_index_using_name, i_count %d\n", i_count);
 
-	if (i_count == 0)
-		goto out;
-
-	/*
-	 * Translate from external index to internal index.  This is offset by
-	 * 3 because we invent "." and ".." entries.
-	 */
-	max_index -= 3;
-
-	/*
-	 * A valid index starts at a directory header, and there must be enough
-	 * room for a directory header and one directory entry.
-	 */
-	if (max_index < sizeof(struct squashfs_dir_header) +
-				sizeof(struct squashfs_dir_entry) + 1)
-		goto out;
-
-	max_index -= sizeof(struct squashfs_dir_header) +
-				sizeof(struct squashfs_dir_entry) + 1;
-
-	dir_index = kmalloc(sizeof(*dir_index) + SQUASHFS_NAME_LEN + 1, GFP_KERNEL);
-	if (dir_index == NULL) {
+	index = kmalloc(sizeof(*index) + SQUASHFS_NAME_LEN + 1, GFP_KERNEL);
+	if (index == NULL) {
 		ERROR("Failed to allocate squashfs_dir_index\n");
 		goto out;
 	}
 
 	for (i = 0; i < i_count; i++) {
-		err = squashfs_read_metadata(sb, dir_index, &index_start,
-					&index_offset, sizeof(*dir_index));
+		err = squashfs_read_metadata(sb, index, &index_start,
+					&index_offset, sizeof(*index));
 		if (err < 0)
 			break;
 
-		/* Sanity check the directory index contents */
 
-		/* size should never be larger than SQUASHFS_DISK_NAME_LEN */
-		size = le32_to_cpu(dir_index->size);
-		if (size > SQUASHFS_DISK_NAME_LEN)
-			break;
-		++size;
-
-		/* The stored index should not be larger than max_index */
-		index = le32_to_cpu(dir_index->index);
-		if (index > max_index)
+		size = le32_to_cpu(index->size) + 1;
+		if (size > SQUASHFS_NAME_LEN)
 			break;
 
-		block = le32_to_cpu(dir_index->start_block);
-
-		if (i > 0) {
-			/* The stored index should be larger than the previous index */
-			if (index <= length)
-				break;
-
-			/* The start_block should not be less than the previous start_block */
-			if (block < start_block)
-				break;
-		}
-
-		err = squashfs_read_metadata(sb, dir_index->name, &index_start,
+		err = squashfs_read_metadata(sb, index->name, &index_start,
 					&index_offset, size);
 		if (err < 0)
 			break;
 
-		dir_index->name[size] = '\0';
+		index->name[size] = '\0';
 
-		if (strcmp(dir_index->name, name) > 0)
-			/* Found the index we're looking for. */
+		if (strcmp(index->name, name) > 0)
 			break;
 
-		res = squashfs_dir_start(block, msblk);
-		if (res < 0)
-			break;
-
-		start_block = block;
-		length = index;
-		*next_block = res;
+		length = le32_to_cpu(index->index);
+		*next_block = le32_to_cpu(index->start_block) +
+					msblk->directory_table;
 	}
 
-	*next_offset = ((u64)length + *next_offset) % SQUASHFS_METADATA_SIZE;
-	kfree(dir_index);
+	*next_offset = (length + *next_offset) % SQUASHFS_METADATA_SIZE;
+	kfree(index);
+
 out:
 	/*
 	 * Return index (f_pos) of the looked up metadata block.  Translate
@@ -172,25 +125,13 @@ static struct dentry *squashfs_lookup(struct inode *dir, struct dentry *dentry,
 	struct inode *inode = NULL;
 	struct squashfs_sb_info *msblk = dir->i_sb->s_fs_info;
 	struct squashfs_dir_header dirh;
-	struct squashfs_dir_entry *dire = NULL;
-	s64 block;
-	int offset, err;
-	loff_t length;
+	struct squashfs_dir_entry *dire;
+	u64 block = squashfs_i(dir)->start + msblk->directory_table;
+	int offset = squashfs_i(dir)->offset;
+	int err, length;
 	unsigned int dir_count, size;
 
-	TRACE("Entered squashfs_lookup [%llx:%x]\n", squashfs_i(dir)->start,
-			squashfs_i(dir)->offset);
-
-	if (len > SQUASHFS_NAME_LEN)
-		return ERR_PTR(-ENAMETOOLONG);
-
-	if (i_size_read(dir) == 3)
-		/* The directory is empty, and so there's nothing to do */
-		goto exit_lookup;
-
-	block = squashfs_dir_start(squashfs_i(dir)->start, msblk);
-	if (block < 0)
-		goto data_error;
+	TRACE("Entered squashfs_lookup [%llx:%x]\n", block, offset);
 
 	dire = kmalloc(sizeof(*dire) + SQUASHFS_NAME_LEN + 1, GFP_KERNEL);
 	if (dire == NULL) {
@@ -198,20 +139,20 @@ static struct dentry *squashfs_lookup(struct inode *dir, struct dentry *dentry,
 		return ERR_PTR(-ENOMEM);
 	}
 
-	offset = squashfs_i(dir)->offset;
+	if (len > SQUASHFS_NAME_LEN) {
+		err = -ENAMETOOLONG;
+		goto failed;
+	}
+
 	length = get_dir_index_using_name(dir->i_sb, &block, &offset,
 				squashfs_i(dir)->dir_idx_start,
 				squashfs_i(dir)->dir_idx_offset,
-				squashfs_i(dir)->dir_idx_cnt,
-				i_size_read(dir), name);
+				squashfs_i(dir)->dir_idx_cnt, name);
 
 	while (length < i_size_read(dir)) {
 		/*
 		 * Read directory header.
 		 */
-		if (!squashfs_dir_space(dir, length, sizeof(dirh)))
-			goto data_error;
-
 		err = squashfs_read_metadata(dir->i_sb, &dirh, &block,
 				&offset, sizeof(dirh));
 		if (err < 0)
@@ -228,22 +169,15 @@ static struct dentry *squashfs_lookup(struct inode *dir, struct dentry *dentry,
 			/*
 			 * Read directory entry.
 			 */
-			if (!squashfs_dir_space(dir, length, sizeof(*dire)))
-				goto data_error;
-
 			err = squashfs_read_metadata(dir->i_sb, dire, &block,
 					&offset, sizeof(*dire));
 			if (err < 0)
 				goto read_failure;
 
-			length += sizeof(*dire);
-			size = le16_to_cpu(dire->size);
+			size = le16_to_cpu(dire->size) + 1;
 
-			/* size should never be larger than SQUASHFS_DISK_NAME_LEN */
-			if (size > SQUASHFS_DISK_NAME_LEN)
-				goto data_error;
-
-			if (!squashfs_dir_space(dir, length, ++size))
+			/* size should never be larger than SQUASHFS_NAME_LEN */
+			if (size > SQUASHFS_NAME_LEN)
 				goto data_error;
 
 			err = squashfs_read_metadata(dir->i_sb, dire->name,
@@ -251,7 +185,7 @@ static struct dentry *squashfs_lookup(struct inode *dir, struct dentry *dentry,
 			if (err < 0)
 				goto read_failure;
 
-			length += size;
+			length += sizeof(*dire) + size;
 
 			if (name[0] < dire->name[0])
 				goto exit_lookup;
@@ -263,7 +197,7 @@ static struct dentry *squashfs_lookup(struct inode *dir, struct dentry *dentry,
 				off = le16_to_cpu(dire->offset);
 				ino_num = le32_to_cpu(dirh.inode_number) +
 					(short) le16_to_cpu(dire->inode_number);
-				ino = squashfs_mkinode(blk, off);
+				ino = SQUASHFS_MKINODE(blk, off);
 
 				TRACE("calling squashfs_iget for directory "
 					"entry %s, inode  %x:%x, %d\n", name,
@@ -283,8 +217,10 @@ data_error:
 	err = -EIO;
 
 read_failure:
-	ERROR("Unable to read directory [%llx:%x]\n", squashfs_i(dir)->start,
-			squashfs_i(dir)->offset);
+	ERROR("Unable to read directory block [%llx:%x]\n",
+		squashfs_i(dir)->start + msblk->directory_table,
+		squashfs_i(dir)->offset);
+failed:
 	kfree(dire);
 	return ERR_PTR(err);
 }

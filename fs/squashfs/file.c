@@ -35,12 +35,10 @@
 #include <linux/string.h>
 #include <linux/pagemap.h>
 #include <linux/mutex.h>
-#include <linux/math64.h>
 
 #include "squashfs_fs.h"
 #include "squashfs_fs_sb.h"
 #include "squashfs_fs_i.h"
-#include "squashfs_helpers.h"
 #include "squashfs.h"
 #include "page_actor.h"
 
@@ -161,12 +159,11 @@ static void release_meta_index(struct inode *inode, struct meta_index *meta)
  * Read the next n blocks from the block list, starting from
  * metadata block <start_block, offset>.
  */
-static long long read_indexes(struct super_block *sb, s64 n,
+static long long read_indexes(struct super_block *sb, int n,
 				u64 *start_block, int *offset)
 {
 	int err, i;
 	long long block = 0;
-	struct squashfs_sb_info *msblk = sb->s_fs_info;
 	__le32 *blist = kmalloc(PAGE_SIZE, GFP_KERNEL);
 
 	if (blist == NULL) {
@@ -175,7 +172,7 @@ static long long read_indexes(struct super_block *sb, s64 n,
 	}
 
 	while (n) {
-		int blocks = min_t(s64, n, PAGE_SIZE >> 2);
+		int blocks = min_t(int, n, PAGE_SIZE >> 2);
 
 		err = squashfs_read_metadata(sb, blist, start_block,
 				offset, blocks << 2);
@@ -186,12 +183,12 @@ static long long read_indexes(struct super_block *sb, s64 n,
 		}
 
 		for (i = 0; i < blocks; i++) {
-			int size = squashfs_data_size(blist[i], msblk->block_size);
+			int size = squashfs_block_size(blist[i]);
 			if (size < 0) {
 				err = size;
 				goto failure;
 			}
-			block += squashfs_compressed_size_block(size);
+			block += SQUASHFS_COMPRESSED_SIZE_BLOCK(size);
 		}
 		n -= blocks;
 	}
@@ -218,7 +215,7 @@ failure:
  */
 static inline int calculate_skip(u64 blocks)
 {
-	u64 skip = div_u64(blocks, (SQUASHFS_META_ENTRIES + 1)
+	u64 skip = blocks / ((SQUASHFS_META_ENTRIES + 1)
 		 * SQUASHFS_META_INDEXES);
 	return min((u64) SQUASHFS_CACHED_BLKS - 1, skip + 1);
 }
@@ -229,7 +226,7 @@ static inline int calculate_skip(u64 blocks)
  * on-disk locations of the datablock and block list metadata block
  * <index_block, index_offset> for index (scaled to nearest cache index).
  */
-static s64 fill_meta_index(struct inode *inode, s64 index,
+static int fill_meta_index(struct inode *inode, int index,
 		u64 *index_block, int *index_offset, u64 *data_block)
 {
 	struct squashfs_sb_info *msblk = inode->i_sb->s_fs_info;
@@ -245,7 +242,7 @@ static s64 fill_meta_index(struct inode *inode, s64 index,
 	/*
 	 * Scale index to cache index (cache slot entry)
 	 */
-	index = div_u64(index, SQUASHFS_META_INDEXES * skip);
+	index /= SQUASHFS_META_INDEXES * skip;
 
 	while (offset < index) {
 		meta = locate_meta_index(inode, offset + 1, index);
@@ -281,9 +278,6 @@ static s64 fill_meta_index(struct inode *inode, s64 index,
 			long long res = read_indexes(inode->i_sb, blocks,
 					&cur_index_block, &cur_offset);
 
-			if (res >= 0)
-				res = squashfs_add_indexes(cur_data_block, res, msblk);
-
 			if (res < 0) {
 				if (meta->entries == 0)
 					/*
@@ -295,7 +289,7 @@ static s64 fill_meta_index(struct inode *inode, s64 index,
 				goto failed;
 			}
 
-			cur_data_block = res;
+			cur_data_block += res;
 			meta_entry = &meta->meta_entry[i - meta->offset];
 			meta_entry->index_block = cur_index_block -
 				msblk->inode_table;
@@ -320,7 +314,7 @@ all_done:
 	/*
 	 * Scale cache index (cache slot entry) to index
 	 */
-	return (s64)offset * SQUASHFS_META_INDEXES * skip;
+	return offset * SQUASHFS_META_INDEXES * skip;
 
 failed:
 	release_meta_index(inode, meta);
@@ -332,15 +326,14 @@ failed:
  * Get the on-disk location and compressed size of the datablock
  * specified by index.  Fill_meta_index() does most of the work.
  */
-static int read_blocklist_ptrs(struct inode *inode, s64 index, u64 *start,
+static int read_blocklist_ptrs(struct inode *inode, int index, u64 *start,
 	int *offset, u64 *block)
 {
 	long long blks;
 	__le32 size;
-	struct squashfs_sb_info *msblk = inode->i_sb->s_fs_info;
-	s64 res = fill_meta_index(inode, index, start, offset, block);
+	int res = fill_meta_index(inode, index, start, offset, block);
 
-	TRACE("read_blocklist: res %lld, index %lld, start 0x%llx, offset 0x%x, block 0x%llx\n",
+	TRACE("read_blocklist: res %d, index %d, start 0x%llx, offset 0x%x, block 0x%llx\n",
 				res, index, *start, *offset, block ? *block : 0);
 
 	if (res < 0)
@@ -356,13 +349,8 @@ static int read_blocklist_ptrs(struct inode *inode, s64 index, u64 *start,
 		blks = read_indexes(inode->i_sb, index - res, start, offset);
 		if (blks < 0)
 			return (int) blks;
-		if (block) {
-			res = squashfs_add_indexes(*block, blks, msblk);
-			if (res < 0)
-				return (int) res;
-
-			*block = res;
-		}
+		if (block)
+			*block += blks;
 	}
 
 	/*
@@ -372,10 +360,10 @@ static int read_blocklist_ptrs(struct inode *inode, s64 index, u64 *start,
 			sizeof(size));
 	if (res < 0)
 		return res;
-	return squashfs_data_size(size, msblk->block_size);
+	return squashfs_block_size(size);
 }
 
-static inline int read_blocklist(struct inode *inode, s64 index, u64 *block)
+static inline int read_blocklist(struct inode *inode, int index, u64 *block)
 {
 	u64 start;
 	int offset;
@@ -408,9 +396,8 @@ void squashfs_copy_cache(struct folio *folio,
 	struct address_space *mapping = folio->mapping;
 	struct inode *inode = mapping->host;
 	struct squashfs_sb_info *msblk = inode->i_sb->s_fs_info;
-	s64 i, mask = (1 << (msblk->block_log - PAGE_SHIFT)) - 1;
-	s64 start_index = folio->index & ~mask, end_index = start_index | mask;
-	size_t avail;
+	int i, mask = (1 << (msblk->block_log - PAGE_SHIFT)) - 1;
+	int start_index = folio->index & ~mask, end_index = start_index | mask;
 
 	/*
 	 * Loop copying datablock into pages.  As the datablock likely covers
@@ -418,14 +405,13 @@ void squashfs_copy_cache(struct folio *folio,
 	 * grab the pages from the page cache, except for the page that we've
 	 * been called to fill.
 	 */
-	for (i = start_index; i <= end_index && bytes; i++,
-			bytes -= avail, offset += avail) {
+	for (i = start_index; i <= end_index && bytes > 0; i++,
+			bytes -= PAGE_SIZE, offset += PAGE_SIZE) {
 		struct folio *push_folio;
+		size_t avail = buffer ? min(bytes, PAGE_SIZE) : 0;
 		bool updated = false;
 
-		avail = min(bytes, PAGE_SIZE);
-
-		TRACE("bytes %zu, i %lld, available_bytes %zu\n", bytes, i, avail);
+		TRACE("bytes %zu, i %d, available_bytes %zu\n", bytes, i, avail);
 
 		push_folio = (i == folio->index) ? folio :
 			__filemap_get_folio(mapping, i,
@@ -438,7 +424,7 @@ void squashfs_copy_cache(struct folio *folio,
 		if (folio_test_uptodate(push_folio))
 			goto skip_folio;
 
-		updated = squashfs_fill_page(push_folio, buffer, offset, buffer ? avail : 0);
+		updated = squashfs_fill_page(push_folio, buffer, offset, avail);
 skip_folio:
 		folio_end_read(push_folio, updated);
 		if (i != folio->index)
@@ -453,7 +439,7 @@ static int squashfs_readpage_fragment(struct folio *folio, int expected)
 	struct squashfs_cache_entry *buffer = squashfs_get_fragment(inode->i_sb,
 		squashfs_i(inode)->fragment_block,
 		squashfs_i(inode)->fragment_size);
-	int res = IS_ERR(buffer) ? PTR_ERR(buffer) : buffer->error;
+	int res = buffer->error;
 
 	if (res)
 		ERROR("Unable to read page, block %llx, size %x\n",
@@ -463,8 +449,7 @@ static int squashfs_readpage_fragment(struct folio *folio, int expected)
 		squashfs_copy_cache(folio, buffer, expected,
 			squashfs_i(inode)->fragment_offset);
 
-	if (!IS_ERR(buffer))
-		squashfs_cache_put(buffer);
+	squashfs_cache_put(buffer);
 	return res;
 }
 
@@ -478,8 +463,8 @@ static int squashfs_read_folio(struct file *file, struct folio *folio)
 {
 	struct inode *inode = folio->mapping->host;
 	struct squashfs_sb_info *msblk = inode->i_sb->s_fs_info;
-	s64 index = folio->index >> (msblk->block_log - PAGE_SHIFT);
-	s64 file_end = i_size_read(inode) >> msblk->block_log;
+	int index = folio->index >> (msblk->block_log - PAGE_SHIFT);
+	int file_end = i_size_read(inode) >> msblk->block_log;
 	int expected = index == file_end ?
 			(i_size_read(inode) & (msblk->block_size - 1)) :
 			 msblk->block_size;
@@ -492,7 +477,8 @@ static int squashfs_read_folio(struct file *file, struct folio *folio)
 					PAGE_SHIFT))
 		goto out;
 
-	if (index < file_end || !squashfs_i(inode)->has_fragment) {
+	if (index < file_end || squashfs_i(inode)->fragment_block ==
+					SQUASHFS_INVALID_BLK) {
 		u64 block = 0;
 
 		res = read_blocklist(inode, index, &block);
@@ -501,11 +487,8 @@ static int squashfs_read_folio(struct file *file, struct folio *folio)
 
 		if (res == 0)
 			res = squashfs_readpage_sparse(folio, expected);
-		else {
-			res = squashfs_check_range(block, res, msblk);
-			if (res >= 0)
-				res = squashfs_readpage_block(folio, block, res, expected);
-		}
+		else
+			res = squashfs_readpage_block(folio, block, res, expected);
 	} else
 		res = squashfs_readpage_fragment(folio, expected);
 
@@ -531,9 +514,6 @@ static int squashfs_readahead_fragment(struct inode *inode, struct page **page,
 	unsigned int offset;
 	void *addr;
 	struct page *last_page;
-
-	if (IS_ERR(buffer))
-		return 1;
 
 	if (buffer->error)
 		goto out;
@@ -595,15 +575,15 @@ static void squashfs_readahead(struct readahead_control *ractl)
 {
 	struct inode *inode = ractl->mapping->host;
 	struct squashfs_sb_info *msblk = inode->i_sb->s_fs_info;
-	s64 mask = (1UL << msblk->block_log) - 1;
+	size_t mask = (1UL << msblk->block_log) - 1;
 	unsigned short shift = msblk->block_log - PAGE_SHIFT;
 	loff_t start = readahead_pos(ractl) & ~mask;
-	s64 len = readahead_length(ractl) + readahead_pos(ractl) - start;
+	size_t len = readahead_length(ractl) + readahead_pos(ractl) - start;
 	struct squashfs_page_actor *actor;
 	unsigned int nr_pages = 0;
 	struct page **pages;
 	int i;
-	s64 file_end = i_size_read(inode) >> msblk->block_log;
+	loff_t file_end = i_size_read(inode) >> msblk->block_log;
 	unsigned int max_pages = 1UL << shift;
 
 	readahead_expand(ractl, start, (len | mask) + 1);
@@ -632,7 +612,7 @@ static void squashfs_readahead(struct readahead_control *ractl)
 			goto skip_pages;
 
 		if (start >> msblk->block_log == file_end &&
-				squashfs_i(inode)->has_fragment) {
+				squashfs_i(inode)->fragment_block != SQUASHFS_INVALID_BLK) {
 			res = squashfs_readahead_fragment(inode, pages,
 					nr_pages, expected, start);
 			if (res)
@@ -641,11 +621,7 @@ static void squashfs_readahead(struct readahead_control *ractl)
 		}
 
 		bsize = read_blocklist(inode, start >> msblk->block_log, &block);
-		if (bsize <= 0)
-			goto skip_pages;
-
-		bsize = squashfs_check_range(block, bsize, msblk);
-		if (bsize < 0)
+		if (bsize == 0)
 			goto skip_pages;
 
 		actor = squashfs_page_actor_init_special(msblk, pages, nr_pages,
@@ -706,7 +682,8 @@ static loff_t seek_hole_data(struct file *file, loff_t offset, int whence)
 		return -ENXIO;
 
 	/* is offset within tailend and is tailend packed into a fragment? */
-	if (index + 1 == file_end && squashfs_i(inode)->has_fragment) {
+	if (index + 1 == file_end &&
+			squashfs_i(inode)->fragment_block != SQUASHFS_INVALID_BLK) {
 		if (whence == SEEK_DATA)
 			return offset;
 
@@ -741,7 +718,7 @@ static loff_t seek_hole_data(struct file *file, loff_t offset, int whence)
 			goto finished;
 
 		for (i = 0; i < indexes; i++) {
-			length = squashfs_data_size(blist[i], msblk->block_size);
+			length = squashfs_block_size(blist[i]);
 			if (length < 0) {
 				offset = length;
 				goto finished;

@@ -346,7 +346,7 @@ handle_line() {
 	echo "${spaces[$last]}${symbol}${module:+ ${module}}${info_str:+ ${info_str}}"
 }
 
-while IFS= read -r line || [[ -n $line ]]; do
+while read line; do
 	# Strip unexpected carriage return at end of line
 	line=${line%$'\r'}
 
