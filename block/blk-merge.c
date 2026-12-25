@@ -548,19 +548,15 @@ unsigned int blk_recalc_rq_segments(struct request *rq)
 
 	switch (bio_op(rq->bio)) {
 	case REQ_OP_DISCARD:
-	case REQ_OP_SECURE_ERASE: {
-		bool multi = queue_max_discard_segments(rq->q) > 1;
-		struct bio *bio = rq->bio;
-		sector_t end = bio_end_sector(bio);
+	case REQ_OP_SECURE_ERASE:
+		if (queue_max_discard_segments(rq->q) > 1) {
+			struct bio *bio = rq->bio;
 
-		nr_phys_segs = 1;
-		for (bio = bio->bi_next; bio; bio = bio->bi_next) {
-			if (multi || bio->bi_iter.bi_sector != end)
+			for_each_bio(bio)
 				nr_phys_segs++;
-			end = bio_end_sector(bio);
+			return nr_phys_segs;
 		}
-		return nr_phys_segs;
-	}
+		return 1;
 	case REQ_OP_WRITE_ZEROES:
 		return 0;
 	default:
@@ -1094,17 +1090,10 @@ static enum bio_merge_status blk_attempt_bio_merge(struct request_queue *q,
 						   unsigned int nr_segs,
 						   bool sched_allow_merge)
 {
-	enum elv_merge type = blk_try_merge(rq, bio);
-
-	/*
-	 * Check for a contiguous or discard merge first: it does not
-	 * dereference @rq->bio, whereas blk_rq_merge_ok() inspects @rq's first
-	 * bio and random I/O almost never finds a mergeable neighbor.
-	 */
-	if (type == ELEVATOR_NO_MERGE || !blk_rq_merge_ok(rq, bio))
+	if (!blk_rq_merge_ok(rq, bio))
 		return BIO_MERGE_NONE;
 
-	switch (type) {
+	switch (blk_try_merge(rq, bio)) {
 	case ELEVATOR_BACK_MERGE:
 		if (!sched_allow_merge || blk_mq_sched_allow_merge(q, rq, bio))
 			return bio_attempt_back_merge(rq, bio, nr_segs);

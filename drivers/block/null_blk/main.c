@@ -797,8 +797,8 @@ static struct nullb_device *null_alloc_dev(void)
 	dev->init_hctx_fault_config.attr = null_init_hctx_attr;
 #endif
 
-	xa_init(&dev->data);
-	xa_init(&dev->cache);
+	INIT_RADIX_TREE(&dev->data, GFP_ATOMIC);
+	INIT_RADIX_TREE(&dev->cache, GFP_ATOMIC);
 	if (badblocks_init(&dev->badblocks, 0)) {
 		kfree(dev);
 		return NULL;
@@ -911,18 +911,18 @@ static void null_free_sector(struct nullb *nullb, sector_t sector,
 	unsigned int sector_bit;
 	u64 idx;
 	struct nullb_page *t_page, *ret;
-	struct xarray *xa;
+	struct radix_tree_root *root;
 
-	xa = is_cache ? &nullb->dev->cache : &nullb->dev->data;
+	root = is_cache ? &nullb->dev->cache : &nullb->dev->data;
 	idx = sector >> PAGE_SECTORS_SHIFT;
 	sector_bit = (sector & SECTOR_MASK);
 
-	t_page = xa_load(xa, idx);
+	t_page = radix_tree_lookup(root, idx);
 	if (t_page) {
 		__clear_bit(sector_bit, t_page->bitmap);
 
 		if (null_page_empty(t_page)) {
-			ret = xa_erase(xa, idx);
+			ret = radix_tree_delete_item(root, idx, t_page);
 			WARN_ON(ret != t_page);
 			null_free_page(ret);
 			if (is_cache)
@@ -931,15 +931,47 @@ static void null_free_sector(struct nullb *nullb, sector_t sector,
 	}
 }
 
+static struct nullb_page *null_radix_tree_insert(struct nullb *nullb, u64 idx,
+	struct nullb_page *t_page, bool is_cache)
+{
+	struct radix_tree_root *root;
+
+	root = is_cache ? &nullb->dev->cache : &nullb->dev->data;
+
+	if (radix_tree_insert(root, idx, t_page)) {
+		null_free_page(t_page);
+		t_page = radix_tree_lookup(root, idx);
+		WARN_ON(!t_page || t_page->page->private != idx);
+	} else if (is_cache)
+		nullb->dev->curr_cache += PAGE_SIZE;
+
+	return t_page;
+}
+
 static void null_free_device_storage(struct nullb_device *dev, bool is_cache)
 {
-	struct xarray *xa = is_cache ? &dev->cache : &dev->data;
-	struct nullb_page *t_page;
-	unsigned long idx;
+	unsigned long pos = 0;
+	int nr_pages;
+	struct nullb_page *ret, *t_pages[FREE_BATCH];
+	struct radix_tree_root *root;
 
-	xa_for_each(xa, idx, t_page)
-		null_free_page(t_page);
-	xa_destroy(xa);
+	root = is_cache ? &dev->cache : &dev->data;
+
+	do {
+		int i;
+
+		nr_pages = radix_tree_gang_lookup(root,
+				(void **)t_pages, pos, FREE_BATCH);
+
+		for (i = 0; i < nr_pages; i++) {
+			pos = t_pages[i]->page->private;
+			ret = radix_tree_delete_item(root, pos, t_pages[i]);
+			WARN_ON(ret != t_pages[i]);
+			null_free_page(ret);
+		}
+
+		pos++;
+	} while (nr_pages == FREE_BATCH);
 
 	if (is_cache)
 		dev->curr_cache = 0;
@@ -951,13 +983,15 @@ static struct nullb_page *__null_lookup_page(struct nullb *nullb,
 	unsigned int sector_bit;
 	u64 idx;
 	struct nullb_page *t_page;
-	struct xarray *xa;
+	struct radix_tree_root *root;
 
 	idx = sector >> PAGE_SECTORS_SHIFT;
 	sector_bit = (sector & SECTOR_MASK);
 
-	xa = is_cache ? &nullb->dev->cache : &nullb->dev->data;
-	t_page = xa_load(xa, idx);
+	root = is_cache ? &nullb->dev->cache : &nullb->dev->data;
+	t_page = radix_tree_lookup(root, idx);
+	WARN_ON(t_page && t_page->page->private != idx);
+
 	if (t_page && (for_write || test_bit(sector_bit, t_page->bitmap)))
 		return t_page;
 
@@ -981,10 +1015,8 @@ static struct nullb_page *null_insert_page(struct nullb *nullb,
 	__releases(&nullb->lock)
 	__acquires(&nullb->lock)
 {
-	struct nullb_device *dev = nullb->dev;
-	struct xarray *xa = ignore_cache ? &dev->data : &dev->cache;
-	u64 idx = sector >> PAGE_SECTORS_SHIFT;
-	struct nullb_page *t_page, *cur;
+	u64 idx;
+	struct nullb_page *t_page;
 
 	t_page = null_lookup_page(nullb, sector, true, ignore_cache);
 	if (t_page)
@@ -996,23 +1028,14 @@ static struct nullb_page *null_insert_page(struct nullb *nullb,
 	if (!t_page)
 		goto out_lock;
 
-	/* Reserve the slot so that the store below does not have to allocate. */
-	if (xa_reserve(xa, idx, GFP_NOIO))
+	if (radix_tree_preload(GFP_NOIO))
 		goto out_freepage;
 
 	spin_lock_irq(&nullb->lock);
-	cur = xa_load(xa, idx);
-	if (cur) {
-		/* Somebody else inserted a page while the lock was dropped. */
-		null_free_page(t_page);
-		return cur;
-	}
-	if (xa_is_err(xa_store(xa, idx, t_page, GFP_ATOMIC))) {
-		null_free_page(t_page);
-		return NULL;
-	}
-	if (!ignore_cache)
-		dev->curr_cache += PAGE_SIZE;
+	idx = sector >> PAGE_SECTORS_SHIFT;
+	t_page->page->private = idx;
+	t_page = null_radix_tree_insert(nullb, idx, t_page, !ignore_cache);
+	radix_tree_preload_end();
 
 	return t_page;
 out_freepage:
@@ -1022,22 +1045,24 @@ out_lock:
 	return null_lookup_page(nullb, sector, true, ignore_cache);
 }
 
-static int null_flush_cache_page(struct nullb *nullb, struct nullb_page *c_page,
-				 unsigned long idx)
+static int null_flush_cache_page(struct nullb *nullb, struct nullb_page *c_page)
 {
 	int i;
 	unsigned int offset;
-	struct nullb_page *t_page;
+	u64 idx;
+	struct nullb_page *t_page, *ret;
 	void *dst, *src;
 
-	t_page = null_insert_page(nullb, (sector_t)idx << PAGE_SECTORS_SHIFT,
-				  true);
+	idx = c_page->page->private;
+
+	t_page = null_insert_page(nullb, idx << PAGE_SECTORS_SHIFT, true);
 
 	__clear_bit(NULLB_PAGE_LOCK, c_page->bitmap);
 	if (test_bit(NULLB_PAGE_FREE, c_page->bitmap)) {
 		null_free_page(c_page);
 		if (t_page && null_page_empty(t_page)) {
-			xa_erase(&nullb->dev->data, idx);
+			ret = radix_tree_delete_item(&nullb->dev->data,
+				idx, t_page);
 			null_free_page(t_page);
 		}
 		return 0;
@@ -1062,8 +1087,8 @@ static int null_flush_cache_page(struct nullb *nullb, struct nullb_page *c_page,
 	kunmap_local(dst);
 	kunmap_local(src);
 
-	xa_erase(&nullb->dev->cache, idx);
-	null_free_page(c_page);
+	ret = radix_tree_delete_item(&nullb->dev->cache, idx, c_page);
+	null_free_page(ret);
 	nullb->dev->curr_cache -= PAGE_SIZE;
 
 	return 0;
@@ -1071,10 +1096,8 @@ static int null_flush_cache_page(struct nullb *nullb, struct nullb_page *c_page,
 
 static int null_make_cache_space(struct nullb *nullb, unsigned long n)
 {
-	XA_STATE(xas, &nullb->dev->cache, 0);
 	int i, err, nr_pages;
-	struct nullb_page *c_pages[FREE_BATCH], *c_page;
-	unsigned long c_idx[FREE_BATCH];
+	struct nullb_page *c_pages[FREE_BATCH];
 	unsigned long flushed = 0, one_round;
 
 again:
@@ -1082,24 +1105,14 @@ again:
 	     nullb->dev->curr_cache + n || nullb->dev->curr_cache == 0)
 		return 0;
 
-	nr_pages = 0;
-	xas_set(&xas, nullb->cache_flush_pos);
-	rcu_read_lock();
-	xas_for_each(&xas, c_page, ULONG_MAX) {
-		if (xas_retry(&xas, c_page))
-			continue;
-		c_pages[nr_pages] = c_page;
-		c_idx[nr_pages] = xas.xa_index;
-		if (++nr_pages == FREE_BATCH)
-			break;
-	}
-	rcu_read_unlock();
+	nr_pages = radix_tree_gang_lookup(&nullb->dev->cache,
+			(void **)c_pages, nullb->cache_flush_pos, FREE_BATCH);
 	/*
 	 * nullb_flush_cache_page could unlock before using the c_pages. To
 	 * avoid race, we don't allow page free
 	 */
 	for (i = 0; i < nr_pages; i++) {
-		nullb->cache_flush_pos = c_idx[i];
+		nullb->cache_flush_pos = c_pages[i]->page->private;
 		/*
 		 * We found the page which is being flushed to disk by other
 		 * threads
@@ -1114,7 +1127,7 @@ again:
 	for (i = 0; i < nr_pages; i++) {
 		if (c_pages[i] == NULL)
 			continue;
-		err = null_flush_cache_page(nullb, c_pages[i], c_idx[i]);
+		err = null_flush_cache_page(nullb, c_pages[i]);
 		if (err)
 			return err;
 		one_round++;
@@ -1229,6 +1242,7 @@ static blk_status_t null_handle_flush(struct nullb *nullb)
 			break;
 	}
 
+	WARN_ON(!radix_tree_empty(&nullb->dev->cache));
 	spin_unlock_irq(&nullb->lock);
 	return errno_to_blk_status(err);
 }
@@ -1879,21 +1893,6 @@ static int null_setup_tagset(struct nullb *nullb)
 
 static int null_validate_conf(struct nullb_device *dev)
 {
-	sector_t nr_sectors;
-
-	if (check_mul_overflow((sector_t)dev->size,
-			       (sector_t)(SZ_1M >> SECTOR_SHIFT), &nr_sectors) ||
-	    nr_sectors > BLK_DEV_MAX_SECTORS) {
-		pr_err("Device size is too large\n");
-		return -EINVAL;
-	}
-
-	if (dev->home_node != NUMA_NO_NODE &&
-	    (dev->home_node >= nr_node_ids || !node_online(dev->home_node))) {
-		pr_err("invalid home_node value\n");
-		return -EINVAL;
-	}
-
 	if (dev->queue_mode == NULL_Q_RQ) {
 		pr_err("legacy IO path is no longer available\n");
 		return -EINVAL;

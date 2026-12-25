@@ -533,13 +533,12 @@ static bool blk_add_partition(struct gendisk *disk,
 {
 	sector_t size = state->parts[p].size;
 	sector_t from = state->parts[p].from;
-	sector_t capacity = get_capacity(disk);
 	struct block_device *part;
 
 	if (!size)
 		return true;
 
-	if (from >= capacity) {
+	if (from >= get_capacity(disk)) {
 		printk(KERN_WARNING
 		       "%s: p%d start %llu is beyond EOD, ",
 		       disk->disk_name, p, (unsigned long long) from);
@@ -548,7 +547,7 @@ static bool blk_add_partition(struct gendisk *disk,
 		return true;
 	}
 
-	if (size > capacity - from) {
+	if (from + size > get_capacity(disk)) {
 		printk(KERN_WARNING
 		       "%s: p%d size %llu extends beyond EOD, ",
 		       disk->disk_name, p, (unsigned long long) size);
@@ -561,7 +560,7 @@ static bool blk_add_partition(struct gendisk *disk,
 		 * example camera firmware, but we limit them to the end of the
 		 * disk to avoid creating invalid block devices.
 		 */
-		size = capacity - from;
+		size = get_capacity(disk) - from;
 	}
 
 	part = add_partition(disk, p, from, size, state->parts[p].flags,

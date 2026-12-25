@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Copyright (C) 2006-2008, Lars Ellenberg <lars.ellenberg@linbit.com>.
- * Copyright (C) 2006-2008, Philipp Reisner <philipp.reisner@linbit.com>.
- * Copyright (C) 2006-2008, LINBIT Information Technologies GmbH.
- * Copyright (C) 2008, LINBIT HA-Solutions GmbH.
+   drbd_req.h
+
+   This file is part of DRBD by Philipp Reisner and Lars Ellenberg.
+
+   Copyright (C) 2006-2008, LINBIT Information Technologies GmbH.
+   Copyright (C) 2006-2008, Lars Ellenberg <lars.ellenberg@linbit.com>.
+   Copyright (C) 2006-2008, Philipp Reisner <philipp.reisner@linbit.com>.
+
  */
 
 #ifndef _DRBD_REQ_H

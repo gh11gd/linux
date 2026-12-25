@@ -54,14 +54,7 @@ static struct nvmf_host *nvmf_host_add(const char *hostnqn, uuid_t *id)
 		bool same_hostid = uuid_equal(&host->id, id);
 
 		if (same_hostnqn && same_hostid) {
-			/*
-			 * Skip a host that is being freed: its last reference
-			 * was dropped and nvmf_host_destroy() is waiting for
-			 * nvmf_hosts_mutex to unlink it. Taking a new reference
-			 * would revive a doomed structure.
-			 */
-			if (!kref_get_unless_zero(&host->ref))
-				continue;
+			kref_get(&host->ref);
 			goto out_unlock;
 		}
 		if (same_hostnqn) {
@@ -966,8 +959,7 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 				ret = -EINVAL;
 				goto out;
 			}
-			opts->nr_write_queues = min_t(unsigned int, token,
-						      num_possible_cpus());
+			opts->nr_write_queues = token;
 			break;
 		case NVMF_OPT_NR_POLL_QUEUES:
 			if (match_int(args, &token)) {
@@ -979,8 +971,7 @@ static int nvmf_parse_options(struct nvmf_ctrl_options *opts,
 				ret = -EINVAL;
 				goto out;
 			}
-			opts->nr_poll_queues = min_t(unsigned int, token,
-						     num_possible_cpus());
+			opts->nr_poll_queues = token;
 			break;
 		case NVMF_OPT_TOS:
 			if (match_int(args, &token)) {

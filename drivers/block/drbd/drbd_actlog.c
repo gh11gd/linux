@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (C) 2003-2008, LINBIT Information Technologies GmbH.
- * Copyright (C) 2003-2008, Philipp Reisner <philipp.reisner@linbit.com>.
- * Copyright (C) 2003-2008, Lars Ellenberg <lars.ellenberg@linbit.com>.
- * Copyright (C) 2008, LINBIT HA-Solutions GmbH.
+   drbd_actlog.c
+
+   This file is part of DRBD by Philipp Reisner and Lars Ellenberg.
+
+   Copyright (C) 2003-2008, LINBIT Information Technologies GmbH.
+   Copyright (C) 2003-2008, Philipp Reisner <philipp.reisner@linbit.com>.
+   Copyright (C) 2003-2008, Lars Ellenberg <lars.ellenberg@linbit.com>.
+
+
  */
 
 #include <linux/slab.h>
@@ -1138,7 +1143,8 @@ void drbd_rs_complete_io(struct drbd_device *device, sector_t sector)
 	bm_ext = e ? lc_entry(e, struct bm_extent, lce) : NULL;
 	if (!bm_ext) {
 		spin_unlock_irqrestore(&device->al_lock, flags);
-		drbd_err_ratelimit(device, "%s() called, but extent not found\n", __func__);
+		if (drbd_ratelimit())
+			drbd_err(device, "drbd_rs_complete_io() called, but extent not found\n");
 		return;
 	}
 

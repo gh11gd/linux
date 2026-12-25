@@ -50,10 +50,8 @@ EXPORT_SYMBOL_GPL(blkcg_set_fc_appid);
  */
 char *blkcg_get_fc_appid(struct bio *bio)
 {
-	struct cgroup_subsys_state *css = bio_blkcg_css(bio);
-
-	if (!css || css_to_blkcg(css)->fc_app_id[0] == '\0')
+	if (!bio->bi_blkg || bio->bi_blkg->blkcg->fc_app_id[0] == '\0')
 		return NULL;
-	return css_to_blkcg(css)->fc_app_id;
+	return bio->bi_blkg->blkcg->fc_app_id;
 }
 EXPORT_SYMBOL_GPL(blkcg_get_fc_appid);

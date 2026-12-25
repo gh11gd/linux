@@ -22,8 +22,6 @@ static DEFINE_XARRAY(passthru_subsystems);
 
 void nvmet_passthrough_override_cap(struct nvmet_ctrl *ctrl)
 {
-	lockdep_assert_held(&ctrl->subsys->lock);
-
 	/*
 	 * Multiple command set support can only be declared if the underlying
 	 * controller actually supports it.
@@ -255,19 +253,11 @@ static void nvmet_passthru_execute_cmd_work(struct work_struct *w)
 		status = NVME_SC_INTERNAL;
 
 	req->cqe->result = nvme_req(rq)->result;
+	nvmet_req_complete(req, status);
 	blk_mq_free_request(rq);
 
-	/*
-	 * Apply the command effects before completing the target request:
-	 * nvmet_req_complete() may free req (the loop transport embeds it in
-	 * the host request pdu) and drops the passthru reference keeping ctrl
-	 * alive. Free the backend request first so it is idle before
-	 * nvme_passthru_end() flushes scan_work, or a concurrent reset of ctrl
-	 * deadlocks.
-	 */
 	if (effects)
 		nvme_passthru_end(ctrl, ns, effects, req->cmd, status);
-	nvmet_req_complete(req, status);
 }
 
 static enum rq_end_io_ret nvmet_passthru_req_done(struct request *rq,
@@ -320,15 +310,24 @@ out_bio_put:
 
 static void nvmet_passthru_execute_cmd(struct nvmet_req *req)
 {
-	struct nvmet_passthru *passthru = req->passthru;
-	struct nvme_ctrl *ctrl = passthru->ctrl;
-	struct request_queue *q = ctrl->admin_q;
+	struct nvmet_passthru *passthru;
+	struct nvme_ctrl *ctrl;
+	struct request_queue *q;
 	struct nvme_ns *ns = NULL;
 	struct request *rq = NULL;
 	unsigned int timeout;
 	u32 effects;
 	u16 status;
 	int ret;
+
+	if (!nvmet_get_passthru_ref(req)) {
+		status = NVME_SC_INTERNAL | NVME_STATUS_DNR;
+		goto out;
+	}
+
+	passthru = nvmet_req_subsys(req)->passthru;
+	ctrl = passthru->ctrl;
+	q = ctrl->admin_q;
 
 	if (likely(req->sq->qid != 0)) {
 		u32 nsid = le32_to_cpu(req->cmd->common.nsid);
@@ -402,10 +401,16 @@ out:
  */
 static void nvmet_passthru_set_host_behaviour(struct nvmet_req *req)
 {
-	struct nvme_ctrl *ctrl = req->passthru->ctrl;
+	struct nvme_ctrl *ctrl;
 	struct nvme_feat_host_behavior *host;
 	u16 status = NVME_SC_INTERNAL;
 	int ret;
+
+	if (!nvmet_get_passthru_ref(req)) {
+		status |= NVME_STATUS_DNR;
+		goto out_complete_req;
+	}
+	ctrl = nvmet_req_subsys(req)->passthru->ctrl;
 
 	host = kzalloc(sizeof(*host) * 2, GFP_KERNEL);
 	if (!host)
@@ -431,12 +436,9 @@ out_complete_req:
 	nvmet_req_complete(req, status);
 }
 
-static u16 nvmet_setup_passthru_command(struct nvmet_req *req, bool use_wq)
+static u16 nvmet_setup_passthru_command(struct nvmet_req *req)
 {
-	if (!nvmet_get_passthru_ref(req))
-		return NVME_SC_INTERNAL | NVME_STATUS_DNR;
-
-	req->p.use_workqueue = use_wq;
+	req->p.use_workqueue = false;
 	req->execute = nvmet_passthru_execute_cmd;
 	return NVME_SC_SUCCESS;
 }
@@ -462,7 +464,7 @@ u16 nvmet_parse_passthru_io_cmd(struct nvmet_req *req)
 		return NVME_SC_INVALID_OPCODE | NVME_STATUS_DNR;
 	}
 
-	return nvmet_setup_passthru_command(req, false);
+	return nvmet_setup_passthru_command(req);
 }
 
 /*
@@ -490,7 +492,7 @@ static u16 nvmet_passthru_get_set_features(struct nvmet_req *req)
 	case NVME_FEAT_HOST_BEHAVIOR:
 	case NVME_FEAT_SANITIZE:
 	case NVME_FEAT_VENDOR_START ... NVME_FEAT_VENDOR_END:
-		return nvmet_setup_passthru_command(req, false);
+		return nvmet_setup_passthru_command(req);
 
 	case NVME_FEAT_ASYNC_EVENT:
 		/* There is no support for forwarding ASYNC events */
@@ -525,7 +527,7 @@ u16 nvmet_parse_passthru_admin_cmd(struct nvmet_req *req)
 	 * Passthru all vendor specific commands
 	 */
 	if (req->cmd->common.opcode >= nvme_admin_vendor_start)
-		return nvmet_setup_passthru_command(req, false);
+		return nvmet_setup_passthru_command(req);
 
 	switch (req->cmd->common.opcode) {
 	case nvme_admin_async_event:
@@ -548,8 +550,6 @@ u16 nvmet_parse_passthru_admin_cmd(struct nvmet_req *req)
 			req->execute = nvmet_execute_set_features;
 			return NVME_SC_SUCCESS;
 		case NVME_FEAT_HOST_BEHAVIOR:
-			if (!nvmet_get_passthru_ref(req))
-				return NVME_SC_INTERNAL | NVME_STATUS_DNR;
 			req->execute = nvmet_passthru_set_host_behaviour;
 			return NVME_SC_SUCCESS;
 		default:
@@ -564,7 +564,7 @@ u16 nvmet_parse_passthru_admin_cmd(struct nvmet_req *req)
 			req->execute = nvmet_execute_get_features;
 			return NVME_SC_SUCCESS;
 		case NVME_FEAT_FDP:
-			return nvmet_setup_passthru_command(req, false);
+			return nvmet_setup_passthru_command(req);
 		default:
 			return nvmet_passthru_get_set_features(req);
 		}
@@ -573,24 +573,30 @@ u16 nvmet_parse_passthru_admin_cmd(struct nvmet_req *req)
 		case NVME_ID_CNS_CS_CTRL:
 			switch (req->cmd->identify.csi) {
 			case NVME_CSI_ZNS:
-				return nvmet_setup_passthru_command(req, true);
+				req->execute = nvmet_passthru_execute_cmd;
+				req->p.use_workqueue = true;
+				return NVME_SC_SUCCESS;
 			}
 			return NVME_SC_INVALID_OPCODE | NVME_STATUS_DNR;
 		case NVME_ID_CNS_CTRL:
 		case NVME_ID_CNS_NS:
 		case NVME_ID_CNS_NS_DESC_LIST:
-			return nvmet_setup_passthru_command(req, true);
+			req->execute = nvmet_passthru_execute_cmd;
+			req->p.use_workqueue = true;
+			return NVME_SC_SUCCESS;
 		case NVME_ID_CNS_CS_NS:
 			switch (req->cmd->identify.csi) {
 			case NVME_CSI_ZNS:
-				return nvmet_setup_passthru_command(req, true);
+				req->execute = nvmet_passthru_execute_cmd;
+				req->p.use_workqueue = true;
+				return NVME_SC_SUCCESS;
 			}
 			return NVME_SC_INVALID_OPCODE | NVME_STATUS_DNR;
 		default:
-			return nvmet_setup_passthru_command(req, false);
+			return nvmet_setup_passthru_command(req);
 		}
 	case nvme_admin_get_log_page:
-		return nvmet_setup_passthru_command(req, false);
+		return nvmet_setup_passthru_command(req);
 	default:
 		/* Reject commands not in the allowlist above */
 		return nvmet_report_invalid_opcode(req);
@@ -649,13 +655,13 @@ int nvmet_passthru_ctrl_enable(struct nvmet_subsys *subsys)
 	if (old)
 		goto out_put_file;
 
-	init_completion(&passthru->disable_done);
 	ret = percpu_ref_init(&passthru->ref, nvmet_release_passthru_ctrl,
-			      0, GFP_KERNEL);
+			0, GFP_KERNEL);
 	if (ret) {
 		xa_erase(&passthru_subsystems, ctrl->instance);
 		goto out_put_file;
 	}
+	init_completion(&passthru->disable_done);
 	passthru->ctrl = ctrl;
 	subsys->ver = ctrl->vs;
 
@@ -667,12 +673,6 @@ int nvmet_passthru_ctrl_enable(struct nvmet_subsys *subsys)
 	}
 	nvme_get_ctrl(ctrl);
 	__module_get(passthru->ctrl->ops->module);
-
-	/*
-	 * Ensure passthru->ctrl and passthru->ref are initialized before
-	 * exposing NVMET_PASSTHRU_ENABLED to lockless RCU readers.
-	 */
-	smp_mb__before_atomic();
 	set_bit(NVMET_PASSTHRU_ENABLED, &passthru->flags);
 	ret = 0;
 

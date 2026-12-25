@@ -126,10 +126,9 @@ static const char *const blk_op_name[] = {
 inline const char *blk_op_str(enum req_op op)
 {
 	const char *op_str = "UNKNOWN";
-	unsigned int uint_op = (__force unsigned int)op;
 
-	if (uint_op < ARRAY_SIZE(blk_op_name) && blk_op_name[uint_op])
-		op_str = blk_op_name[uint_op];
+	if (op < ARRAY_SIZE(blk_op_name) && blk_op_name[op])
+		op_str = blk_op_name[op];
 
 	return op_str;
 }
@@ -141,7 +140,7 @@ enum req_op str_to_blk_op(const char *op)
 
 	for (i = 0; i < ARRAY_SIZE(blk_op_name); i++)
 		if (blk_op_name[i] && !strcmp(blk_op_name[i], op))
-			return (__force enum req_op)i;
+			return (enum req_op)i;
 	return REQ_OP_LAST;
 }
 

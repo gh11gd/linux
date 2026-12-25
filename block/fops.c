@@ -293,11 +293,6 @@ static ssize_t __blkdev_direct_IO(struct kiocb *iocb, struct iov_iter *iter,
 	}
 	__set_current_state(TASK_RUNNING);
 
-	/*
-	 * Order the dio->waiter load above before the dio->bio.bi_status load.
-	 * Pairs with atomic_dec_and_test() in blkdev_bio_end_io().
-	 */
-	smp_rmb();
 	if (!ret)
 		ret = blk_status_to_errno(dio->bio.bi_status);
 	if (likely(!ret))
@@ -592,8 +587,12 @@ const struct address_space_operations def_blk_aops = {
 static loff_t blkdev_llseek(struct file *file, loff_t offset, int whence)
 {
 	struct inode *bd_inode = bdev_file_inode(file);
+	loff_t retval;
 
-	return fixed_size_llseek(file, offset, whence, i_size_read(bd_inode));
+	inode_lock(bd_inode);
+	retval = fixed_size_llseek(file, offset, whence, i_size_read(bd_inode));
+	inode_unlock(bd_inode);
+	return retval;
 }
 
 static int blkdev_fsync(struct file *filp, loff_t start, loff_t end,
