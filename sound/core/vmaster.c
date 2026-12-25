@@ -102,14 +102,7 @@ static int follower_init(struct link_follower *follower)
 	follower->info.min_val = uinfo->value.integer.min;
 	follower->info.max_val = uinfo->value.integer.max;
 
-	err = follower_update(follower);
-	if (err < 0) {
-		/* allow initialization to be retried */
-		follower->info.count = 0;
-		return err;
-	}
-
-	return 0;
+	return follower_update(follower);
 }
 
 /* initialize master volume */
@@ -200,7 +193,7 @@ static int follower_put(struct snd_kcontrol *kcontrol,
 			struct snd_ctl_elem_value *ucontrol)
 {
 	struct link_follower *follower = snd_kcontrol_chip(kcontrol);
-	int err, ch, changed = 0, old_vals[2];
+	int err, ch, changed = 0;
 
 	err = follower_init(follower);
 	if (err < 0)
@@ -211,10 +204,6 @@ static int follower_put(struct snd_kcontrol *kcontrol,
 			return -EINVAL;
 	}
 
-	/* save the original cached values */
-	for (ch = 0; ch < follower->info.count; ch++)
-		old_vals[ch] = follower->vals[ch];
-
 	for (ch = 0; ch < follower->info.count; ch++) {
 		if (follower->vals[ch] != ucontrol->value.integer.value[ch]) {
 			changed = 1;
@@ -224,13 +213,8 @@ static int follower_put(struct snd_kcontrol *kcontrol,
 	if (!changed)
 		return 0;
 	err = follower_put_val(follower, ucontrol);
-	if (err < 0) {
-		/* restore cached values on failure */
-		for (ch = 0; ch < follower->info.count; ch++)
-			follower->vals[ch] = old_vals[ch];
+	if (err < 0)
 		return err;
-	}
-
 	return 1;
 }
 
@@ -361,27 +345,17 @@ static int sync_followers(struct link_master *master, int old_val, int new_val)
 	struct link_follower *follower;
 	struct snd_ctl_elem_value *uval __free(kfree) =
 		kmalloc_obj(*uval);
-	int err;
 
 	if (!uval)
 		return -ENOMEM;
 	list_for_each_entry(follower, &master->followers, list) {
 		master->val = old_val;
 		uval->id = follower->follower.id;
-		err = follower_get_val(follower, uval);
-		if (err < 0)
-			goto error;
-
+		follower_get_val(follower, uval);
 		master->val = new_val;
-		err = follower_put_val(follower, uval);
-		if (err < 0)
-			goto error;
+		follower_put_val(follower, uval);
 	}
 	return 0;
-
-error:
-	master->val = old_val;
-	return err;
 }
 
 static int master_put(struct snd_kcontrol *kcontrol,

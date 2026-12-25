@@ -191,9 +191,7 @@ static struct snd_sof_of_mach *sof_of_machine_select(struct snd_sof_dev *sdev)
 
 	for (; mach->compatible; mach++) {
 		if (of_machine_is_compatible(mach->compatible)) {
-			/* keep a topology name given as a module parameter */
-			if (!sof_pdata->tplg_filename)
-				sof_pdata->tplg_filename = mach->sof_tplg_filename;
+			sof_pdata->tplg_filename = mach->sof_tplg_filename;
 			if (mach->fw_filename)
 				sof_pdata->fw_filename = mach->fw_filename;
 

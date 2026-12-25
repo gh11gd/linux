@@ -54,7 +54,6 @@ static const struct sof_dev_desc ptl_desc = {
 	.nocodec_tplg_filename = "sof-ptl-nocodec.tplg",
 	.ops = &sof_ptl_ops,
 	.ops_init = sof_ptl_ops_init,
-	.ops_free = hda_ops_free,
 };
 
 static const struct sof_dev_desc wcl_desc = {
@@ -85,7 +84,6 @@ static const struct sof_dev_desc wcl_desc = {
 	.nocodec_tplg_filename = "sof-ptl-nocodec.tplg",
 	.ops = &sof_ptl_ops,
 	.ops_init = sof_ptl_ops_init,
-	.ops_free = hda_ops_free,
 };
 
 /* PCI IDs */

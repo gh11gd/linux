@@ -324,9 +324,11 @@ static int cs35l41_fallback_firmware_file(struct cs35l41_hda *cs35l41,
 	/* fallback try cirrus/part-dspN-fwtype.bin */
 	ret = cs35l41_request_firmware_file(cs35l41, coeff_firmware, coeff_filename,
 					    NULL, NULL, -1, "bin");
-	if (ret)
+	if (ret) {
+		release_firmware(*wmfw_firmware);
+		kfree(*wmfw_filename);
 		goto err;
-
+	}
 	return 0;
 
 err:

@@ -188,9 +188,10 @@ int asoc_sdw_rt_sdca_jack_exit(struct snd_soc_card *card, struct snd_soc_dai_lin
 	if (!ctx->headset_codec_dev)
 		return 0;
 
-	if (SOC_SDW_JACK_JDSRC(ctx->mc_quirk))
-		device_remove_software_node(ctx->headset_codec_dev);
+	if (!SOC_SDW_JACK_JDSRC(ctx->mc_quirk))
+		return 0;
 
+	device_remove_software_node(ctx->headset_codec_dev);
 	put_device(ctx->headset_codec_dev);
 	ctx->headset_codec_dev = NULL;
 

@@ -102,15 +102,9 @@ static struct snd_soc_card a370db = {
 	.num_dapm_routes = ARRAY_SIZE(a370db_route),
 };
 
-static void a370db_of_node_put(void *np)
-{
-	of_node_put(np);
-}
-
 static int a370db_probe(struct platform_device *pdev)
 {
 	struct snd_soc_card *card = &a370db;
-	int ret;
 
 	card->dev = &pdev->dev;
 
@@ -118,22 +112,10 @@ static int a370db_probe(struct platform_device *pdev)
 		of_parse_phandle(pdev->dev.of_node,
 				 "marvell,audio-controller", 0);
 	a370db_dai[0].platforms->of_node = a370db_dai[0].cpus->of_node;
-	if (a370db_dai[0].cpus->of_node) {
-		ret = devm_add_action_or_reset(&pdev->dev, a370db_of_node_put,
-					       a370db_dai[0].cpus->of_node);
-		if (ret)
-			return ret;
-	}
 
 	a370db_dai[0].codecs->of_node =
 		of_parse_phandle(pdev->dev.of_node,
 				 "marvell,audio-codec", 0);
-	if (a370db_dai[0].codecs->of_node) {
-		ret = devm_add_action_or_reset(&pdev->dev, a370db_of_node_put,
-					       a370db_dai[0].codecs->of_node);
-		if (ret)
-			return ret;
-	}
 
 	a370db_dai[1].cpus->of_node = a370db_dai[0].cpus->of_node;
 	a370db_dai[1].platforms->of_node = a370db_dai[0].cpus->of_node;
@@ -141,12 +123,6 @@ static int a370db_probe(struct platform_device *pdev)
 	a370db_dai[1].codecs->of_node =
 		of_parse_phandle(pdev->dev.of_node,
 				 "marvell,audio-codec", 1);
-	if (a370db_dai[1].codecs->of_node) {
-		ret = devm_add_action_or_reset(&pdev->dev, a370db_of_node_put,
-					       a370db_dai[1].codecs->of_node);
-		if (ret)
-			return ret;
-	}
 
 	a370db_dai[2].cpus->of_node = a370db_dai[0].cpus->of_node;
 	a370db_dai[2].platforms->of_node = a370db_dai[0].cpus->of_node;
@@ -154,12 +130,6 @@ static int a370db_probe(struct platform_device *pdev)
 	a370db_dai[2].codecs->of_node =
 		of_parse_phandle(pdev->dev.of_node,
 				 "marvell,audio-codec", 2);
-	if (a370db_dai[2].codecs->of_node) {
-		ret = devm_add_action_or_reset(&pdev->dev, a370db_of_node_put,
-					       a370db_dai[2].codecs->of_node);
-		if (ret)
-			return ret;
-	}
 
 	return devm_snd_soc_register_card(card->dev, card);
 }

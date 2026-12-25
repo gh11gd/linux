@@ -779,7 +779,6 @@ static int hdmi_chmap_ctl_put(struct snd_kcontrol *kcontrol,
 	unsigned int ctl_idx;
 	struct snd_pcm_substream *substream;
 	unsigned char chmap[8], per_pin_chmap[8];
-	snd_pcm_state_t state;
 	int i, err, ca, prepared = 0;
 
 	err = chmap_value_check(hchmap, ucontrol);
@@ -794,18 +793,9 @@ static int hdmi_chmap_ctl_put(struct snd_kcontrol *kcontrol,
 
 	ctl_idx = snd_ctl_get_ioffidx(kcontrol, &ucontrol->id);
 	substream = snd_pcm_chmap_substream(info, ctl_idx);
-	if (!substream)
-		return 0;
-	/*
-	 * PCM disconnect takes open_mutex before removing controls.
-	 * Use trylock to avoid a deadlock with controls_rwsem.
-	 */
-	scoped_cond_guard(mutex_try, return -EBUSY, &info->pcm->open_mutex) {
-		if (!substream->runtime)
-			return 0; /* just for avoiding error from alsactl restore */
-		state = substream->runtime->state;
-	}
-	switch (state) {
+	if (!substream || !substream->runtime)
+		return 0; /* just for avoiding error from alsactl restore */
+	switch (substream->runtime->state) {
 	case SNDRV_PCM_STATE_OPEN:
 	case SNDRV_PCM_STATE_SETUP:
 		break;

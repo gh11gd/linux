@@ -44,6 +44,11 @@ MODULE_PARM_DESC(pcm_channels, "PCM Channels");
 module_param(spdif, bool, 0444);
 MODULE_PARM_DESC(spdif, "Support SPDIF I/O");
 
+/* just for backward compatibility */
+static bool enable;
+module_param(enable, bool, 0444);
+
+
 /*
  *  Constants definition
  */
@@ -409,7 +414,7 @@ static unsigned short snd_ali_codec_read(struct snd_ac97 *ac97,
  *	AC97 Reset
  */
 
-static void snd_ali_reset_5451(struct snd_ali *codec)
+static int snd_ali_reset_5451(struct snd_ali *codec)
 {
 	struct pci_dev *pci_dev;
 	unsigned short wCount, wReg;
@@ -437,12 +442,13 @@ static void snd_ali_reset_5451(struct snd_ali *codec)
 	while(wCount--) {
 		wReg = snd_ali_codec_peek(codec, 0, AC97_POWERDOWN);
 		if ((wReg & 0x000f) == 0x000f)
-			return;
+			return 0;
 		mdelay(5);
 	}
 
 	/* non-fatal if you have a non PM capable codec */
 	/* dev_warn(codec->card->dev, "ali5451: reset time out\n"); */
+	return 0;
 }
 
 /*
@@ -1895,7 +1901,10 @@ static int snd_ali_chip_init(struct snd_ali *codec)
 
 	dev_dbg(codec->card->dev, "chip initializing ...\n");
 
-	snd_ali_reset_5451(codec);
+	if (snd_ali_reset_5451(codec)) {
+		dev_err(codec->card->dev, "ali_chip_init: reset 5451 error.\n");
+		return -1;
+	}
 
 	if (codec->revision == ALI_5451_V02) {
         	pci_dev = codec->pci_m1533;

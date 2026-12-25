@@ -202,10 +202,8 @@ static int hda_tegra_runtime_resume(struct device *dev)
 		usleep_range(10, 100);
 
 		rc = reset_control_bulk_deassert(hda->nresets, hda->resets);
-		if (rc) {
-			clk_bulk_disable_unprepare(hda->nclocks, hda->clocks);
+		if (rc)
 			return rc;
-		}
 	}
 
 	return 0;
@@ -392,7 +390,7 @@ static int hda_tegra_first_init(struct azx *chip, struct platform_device *pdev)
 	sname = of_get_property(np, "nvidia,model", NULL);
 	if (!sname)
 		sname = drv_name;
-	if (strlen(sname) >= sizeof(card->shortname))
+	if (strlen(sname) > sizeof(card->shortname))
 		dev_info(card->dev, "truncating shortname for card\n");
 	strscpy(card->shortname, sname);
 
@@ -609,7 +607,7 @@ static void hda_tegra_probe_work(struct work_struct *work)
 	if (err < 0)
 		return;
 
-	err = snd_hda_card_register(&chip->bus);
+	err = snd_card_register(chip->card);
 	if (err < 0)
 		return;
 

@@ -62,7 +62,6 @@ sdw_intel_scan_controller(struct sdw_intel_acpi_info *info)
 	u32 count;
 	u32 tmp;
 	int ret;
-	bool use_master_count = false;
 
 	if (!adev)
 		return -EINVAL;
@@ -91,8 +90,7 @@ sdw_intel_scan_controller(struct sdw_intel_acpi_info *info)
 				ret);
 			return ret;
 		}
-		use_master_count = true;
-
+		list = GENMASK(count - 1, 0);
 	} else {
 		list = tmp;
 		count = hweight32(list);
@@ -100,7 +98,7 @@ sdw_intel_scan_controller(struct sdw_intel_acpi_info *info)
 
 	/* Check count is within bounds */
 	if (count > SDW_INTEL_MAX_LINKS) {
-		dev_err(&adev->dev, "Link count %u exceeds max %d\n",
+		dev_err(&adev->dev, "Link count %d exceeds max %d\n",
 			count, SDW_INTEL_MAX_LINKS);
 		return -EINVAL;
 	}
@@ -109,11 +107,7 @@ sdw_intel_scan_controller(struct sdw_intel_acpi_info *info)
 		dev_warn(&adev->dev, "No SoundWire links detected\n");
 		return -EINVAL;
 	}
-
-	if (use_master_count)
-		list = GENMASK(count - 1, 0);
-
-	dev_dbg(&adev->dev, "ACPI reports %u SDW Link devices\n", count);
+	dev_dbg(&adev->dev, "ACPI reports %d SDW Link devices\n", count);
 
 	info->count = count;
 	info->link_mask = 0;

@@ -264,9 +264,7 @@ EXPORT_SYMBOL_NS_GPL(cs_dsp_mock_wmfw_start_alg_info_block, "FW_CS_DSP_KUNIT_TES
 void cs_dsp_mock_wmfw_add_coeff_desc(struct cs_dsp_mock_wmfw_builder *builder,
 				     const struct cs_dsp_mock_coeff_def *def)
 {
-	struct wmfw_adsp_coeff_data_hdr *hdr;
-	struct wmfw_adsp_v1_coeff_data_strings *v1_str;
-	struct wmfw_adsp_coeff_data_ftr *ftr;
+	struct wmfw_adsp_coeff_data *v1;
 	struct wmfw_short_string *shortstring;
 	struct wmfw_long_string *longstring;
 	size_t bytes_needed, shortname_len, fullname_len, description_len;
@@ -278,29 +276,25 @@ void cs_dsp_mock_wmfw_add_coeff_desc(struct cs_dsp_mock_wmfw_builder *builder,
 	case 0:
 		return;
 	case 1:
-		bytes_needed = sizeof(*hdr) + sizeof(*v1_str) + sizeof(*ftr);
+		bytes_needed = offsetof(struct wmfw_adsp_coeff_data, data);
 		KUNIT_ASSERT_TRUE(builder->test_priv->test,
 				  (builder->write_p + bytes_needed) <
 				  (builder->buf + CS_DSP_MOCK_WMFW_BUF_SIZE));
 
-		memset(builder->write_p, 0, bytes_needed);
+		v1 = (struct wmfw_adsp_coeff_data *)builder->write_p;
+		memset(v1, 0, sizeof(*v1));
+		v1->hdr.offset = cpu_to_le16(def->offset_dsp_words);
+		v1->hdr.type = cpu_to_le16(def->mem_type);
+		v1->hdr.size = cpu_to_le32(bytes_needed - sizeof(v1->hdr));
+		v1->ctl_type = cpu_to_le16(def->type);
+		v1->flags = cpu_to_le16(def->flags);
+		v1->len = cpu_to_le32(def->length_bytes);
 
-		hdr = (struct wmfw_adsp_coeff_data_hdr *)builder->write_p;
-		hdr->offset = cpu_to_le16(def->offset_dsp_words);
-		hdr->type = cpu_to_le16(def->mem_type);
-		hdr->size = cpu_to_le32(bytes_needed - sizeof(*hdr));
-
-		v1_str = (struct wmfw_adsp_v1_coeff_data_strings *)&hdr[1];
 		if (def->fullname)
-			strscpy(v1_str->name, def->fullname, sizeof(v1_str->name));
+			strscpy(v1->name, def->fullname, sizeof(v1->name));
 
 		if (def->description)
-			strscpy(v1_str->descr, def->description, sizeof(v1_str->descr));
-
-		ftr = (struct wmfw_adsp_coeff_data_ftr *)&v1_str[1];
-		ftr->ctl_type = cpu_to_le16(def->type);
-		ftr->flags = cpu_to_le16(def->flags);
-		ftr->len = cpu_to_le32(def->length_bytes);
+			strscpy(v1->descr, def->description, sizeof(v1->descr));
 		break;
 	default:
 		fullname_len = 0;

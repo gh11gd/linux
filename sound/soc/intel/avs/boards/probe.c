@@ -61,7 +61,9 @@ static int avs_probe_mb_probe(struct platform_device *pdev)
 }
 
 static const struct platform_device_id avs_probe_mb_driver_ids[] = {
-	{ .name = "avs_probe_mb" },
+	{
+		.name = "avs_probe_mb",
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(platform, avs_probe_mb_driver_ids);

@@ -305,8 +305,6 @@ static const struct snd_soc_dapm_route es8316_dapm_routes[] = {
 
 	{"Differential Mux", "lin1-rin1", "MIC1"},
 	{"Differential Mux", "lin2-rin2", "MIC2"},
-	{"Differential Mux", "lin1-rin1 with 20db Boost", "MIC1"},
-	{"Differential Mux", "lin2-rin2 with 20db Boost", "MIC2"},
 	{"Line input PGA", NULL, "Differential Mux"},
 
 	{"Mono ADC", NULL, "ADC Clock"},
@@ -516,10 +514,11 @@ static int es8316_pcm_hw_params(struct snd_pcm_substream *substream,
 		}
 	} while (!clk_valid);
 
-	snd_soc_component_update_bits(component, ES8316_CLKMGR_CLKSW,
-				      ES8316_CLKMGR_CLKSW_MCLK_DIV,
-				      clk != es8316->sysclk ?
-				      ES8316_CLKMGR_CLKSW_MCLK_DIV : 0);
+	if (clk != es8316->sysclk) {
+		snd_soc_component_update_bits(component, ES8316_CLKMGR_CLKSW,
+					      ES8316_CLKMGR_CLKSW_MCLK_DIV,
+					      ES8316_CLKMGR_CLKSW_MCLK_DIV);
+	}
 
 	lrck_divider = clk / params_rate(params);
 	bclk_divider = lrck_divider / 4;
@@ -617,7 +616,7 @@ static void es8316_enable_micbias_for_mic_gnd_short_detect(
 	snd_soc_dapm_sync_unlocked(dapm);
 	snd_soc_dapm_mutex_unlock(dapm);
 
-	msleep(100);
+	msleep(20);
 }
 
 static void es8316_disable_micbias_for_mic_gnd_short_detect(

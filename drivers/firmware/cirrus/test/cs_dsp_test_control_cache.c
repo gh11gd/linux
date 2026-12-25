@@ -13,7 +13,6 @@
 #include <linux/firmware/cirrus/cs_dsp_test_utils.h>
 #include <linux/firmware/cirrus/wmfw.h>
 #include <linux/list.h>
-#include <linux/overflow.h>
 #include <linux/random.h>
 #include <linux/regmap.h>
 
@@ -187,9 +186,9 @@ static void cs_dsp_ctl_v2_cache_alloc(struct kunit *test)
 
 	KUNIT_EXPECT_EQ(test, list_count_nodes(&dsp->ctl_list), num_ctls);
 
-	/* Check that the allocation holds the control and its cache */
+	/* Check that the block allocated for the cache is large enough */
 	list_for_each_entry(ctl, &dsp->ctl_list, list)
-		KUNIT_EXPECT_GE(test, ksize(ctl), struct_size(ctl, cache, ctl->len));
+		KUNIT_EXPECT_GE(test, ksize(ctl->cache), ctl->len);
 }
 
 /*

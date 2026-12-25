@@ -1186,21 +1186,29 @@ int rt766_sdca_init(struct device *dev, struct regmap *regmap, struct sdw_slave 
 		rt766->fu113_mixer_mute[2] = rt766->fu113_mixer_mute[3] = true;
 
 	dai_drv = devm_kzalloc(dev, sizeof(struct snd_soc_dai_driver) * ARRAY_SIZE(rt766_sdca_dai), GFP_KERNEL);
-	if (!dai_drv)
-		return -ENOMEM;
+	if (!dai_drv) {
+		dev_err(dev, "Failed to allocate memory for DAI driver\n");
+		ret = -ENOMEM;
+		goto _sdw_init_err_;
+	}
 	memcpy(dai_drv, rt766_sdca_dai, sizeof(struct snd_soc_dai_driver) * ARRAY_SIZE(rt766_sdca_dai));
 
 	/* get SDCA function data */
 	dev_dbg(dev, "SDCA functions found: %d", slave->sdca_data.num_functions);
 	for (i = 0; i < slave->sdca_data.num_functions; i++) {
 		func_data_ptr = devm_kzalloc_obj(dev, *func_data_ptr);
-		if (!func_data_ptr)
-			return -ENOMEM;
+		if (!func_data_ptr) {
+			dev_err(dev, "Failed to allocate memory for function data\n");
+			ret = -ENOMEM;
+			goto _free_dai_drv_;
+		}
 
 		func_data_ptr->desc = &slave->sdca_data.function[i];
 		ret = sdca_parse_function(dev, func_data_ptr);
-		if (ret)
-			return ret;
+		if (ret) {
+			devm_kfree(dev, func_data_ptr);
+			goto _free_dai_drv_;
+		}
 		dev_dbg(dev, "Function type=%d, num_entities=%d",
 			slave->sdca_data.function[i].type, func_data_ptr->num_entities);
 
@@ -1245,7 +1253,7 @@ int rt766_sdca_init(struct device *dev, struct regmap *regmap, struct sdw_slave 
 	ret =  devm_snd_soc_register_component(dev,
 			&soc_sdca_dev_rt766, dai_drv, ARRAY_SIZE(rt766_sdca_dai));
 	if (ret < 0)
-		return ret;
+		goto _free_dai_drv_;
 
 	/* set autosuspend parameters */
 	pm_runtime_set_autosuspend_delay(dev, 3000);
@@ -1254,12 +1262,16 @@ int rt766_sdca_init(struct device *dev, struct regmap *regmap, struct sdw_slave 
 	/* make sure the device does not suspend immediately */
 	pm_runtime_mark_last_busy(dev);
 
-	ret = devm_pm_runtime_enable(dev);
-	if (ret)
-		return ret;
-
+	pm_runtime_enable(dev);
 	dev_dbg(dev, "%s\n", __func__);
 	return 0;
+
+_free_dai_drv_:
+	if (dai_drv)
+		devm_kfree(dev, dai_drv);
+
+_sdw_init_err_:
+	return ret;
 }
 
 static int rt766_func_initialize(struct rt766_sdca_priv *rt766, struct sdca_function_data *func_data)

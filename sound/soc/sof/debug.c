@@ -44,13 +44,15 @@ static ssize_t sof_dfsentry_read(struct file *file, char __user *buffer,
 	/* align io read start to u32 multiple */
 	pos = ALIGN_DOWN(pos, 4);
 
-	/* bytes to skip in the intermediate buffer if start is unaligned */
-	skip = *ppos - pos;
+	/* intermediate buffer size must be u32 multiple */
+	size = ALIGN(count, 4);
 
-	/* read u32 multiples, but never beyond the end of the entry */
-	size = ALIGN(skip + count, 4);
-	if (size > dfse->size - pos)
-		size = dfse->size - pos;
+	/* if start position is unaligned, read extra u32 */
+	if (unlikely(pos != *ppos)) {
+		skip = *ppos - pos;
+		if (pos + size + 4 < dfse->size)
+			size += 4;
+	}
 
 	buf = kzalloc(size, GFP_KERNEL);
 	if (!buf)

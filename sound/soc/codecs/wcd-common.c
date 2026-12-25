@@ -15,8 +15,6 @@
 
 #include "wcd-common.h"
 
-#define WCD_IRQ_MAX_RETRIES	10
-
 #define WCD_MIN_MICBIAS_MV	1000
 #define WCD_DEF_MICBIAS_MV	1800
 #define WCD_MAX_MICBIAS_MV	2850
@@ -129,27 +127,16 @@ int wcd_interrupt_callback(struct sdw_slave *slave, struct irq_domain *slave_irq
 {
 	struct regmap *regmap = dev_get_regmap(&slave->dev, NULL);
 	u32 sts1, sts2, sts3;
-	int ret, i;
 
-	/* A failed read or a stuck status must not hold sdw_dev_lock forever. */
-	for (i = 0; i < WCD_IRQ_MAX_RETRIES; i++) {
+	do {
 		handle_nested_irq(irq_find_mapping(slave_irq, 0));
-		ret = regmap_read(regmap, wcd_intr_status0, &sts1);
-		if (ret)
-			return ret;
-		ret = regmap_read(regmap, wcd_intr_status1, &sts2);
-		if (ret)
-			return ret;
-		ret = regmap_read(regmap, wcd_intr_status2, &sts3);
-		if (ret)
-			return ret;
+		regmap_read(regmap, wcd_intr_status0, &sts1);
+		regmap_read(regmap, wcd_intr_status1, &sts2);
+		regmap_read(regmap, wcd_intr_status2, &sts3);
 
-		if (!(sts1 || sts2 || sts3))
-			return IRQ_HANDLED;
-	}
+	} while (sts1 || sts2 || sts3);
 
-	dev_err_ratelimited(&slave->dev, "interrupt status did not clear\n");
-	return -ETIMEDOUT;
+	return IRQ_HANDLED;
 }
 EXPORT_SYMBOL_GPL(wcd_interrupt_callback);
 

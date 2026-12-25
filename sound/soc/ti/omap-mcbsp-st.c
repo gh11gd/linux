@@ -348,13 +348,11 @@ int omap_mcbsp_st_init(struct platform_device *pdev)
 	if (!st_data->io_base_st)
 		return -ENOMEM;
 
-	mcbsp->st_data = st_data;
-
 	ret = devm_device_add_group(mcbsp->dev, &sidetone_attr_group);
-	if (ret) {
-		mcbsp->st_data = NULL;
+	if (ret)
 		return ret;
-	}
+
+	mcbsp->st_data = st_data;
 
 	return 0;
 }
