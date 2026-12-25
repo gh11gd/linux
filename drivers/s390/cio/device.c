@@ -164,7 +164,6 @@ static struct css_driver io_subchannel_driver = {
 	.drv = {
 		.owner = THIS_MODULE,
 		.name = "io_subchannel",
-		.support_driver_override = true,
 	},
 	.subchannel_type = io_subchannel_ids,
 	.irq = io_subchannel_irq,

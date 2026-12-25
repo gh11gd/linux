@@ -19,8 +19,7 @@
 //! The main entry point is the [`SGTable`] type, which represents a complete scatter-gather table.
 //! It can be either:
 //!
-//! - An owned table ([`SGTable<Owned<'a, P>>`]), created from a Rust memory buffer (e.g.,
-//!   [`VVec`]) and tied to the [`Device<Bound>`] lifetime.
+//! - An owned table ([`SGTable<Owned<P>>`]), created from a Rust memory buffer (e.g., [`VVec`]).
 //!   This type manages the allocation of the `struct sg_table`, the DMA mapping of the buffer, and
 //!   the automatic cleanup of all resources.
 //! - A borrowed reference (&[`SGTable`]), which provides safe, read-only access to a table that was
@@ -34,13 +33,15 @@ use crate::{
     alloc::allocator::VmallocPageIter,
     bindings,
     device::{Bound, Device},
+    devres::Devres,
     dma,
     error,
     page,
     prelude::*,
+    sync::aref::ARef,
     types::Opaque, //
 };
-use core::ops::Deref;
+use core::{ops::Deref, ptr::NonNull};
 
 /// A single entry in a scatter-gather list.
 ///
@@ -122,7 +123,9 @@ unsafe impl Sync for Borrowed {}
 ///
 /// All [`SGTable`] variants can be iterated over the individual [`SGEntry`]s.
 #[repr(transparent)]
+#[pin_data]
 pub struct SGTable<T: private::Sealed = Borrowed> {
+    #[pin]
     inner: T,
 }
 
@@ -174,46 +177,71 @@ impl SGTable {
 ///
 /// # Invariants
 ///
+/// - `sgt` is a valid pointer to a `struct sg_table` for the entire lifetime of the
+///   [`DmaMappedSgt`].
 /// - `sgt` is always DMA mapped.
-struct DmaMappedSgt<'a> {
-    dev: &'a Device<Bound>,
-    sgt: RawSGTable,
+struct DmaMappedSgt {
+    sgt: NonNull<bindings::sg_table>,
+    dev: ARef<Device>,
     dir: dma::DataDirection,
 }
 
-impl<'a> DmaMappedSgt<'a> {
-    /// Takes ownership of `sgt` and maps it for DMA.
-    fn new(dev: &'a Device<Bound>, sgt: RawSGTable, dir: dma::DataDirection) -> Result<Self> {
+// SAFETY: `DmaMappedSgt` can be sent to any task.
+unsafe impl Send for DmaMappedSgt {}
+
+// SAFETY: `DmaMappedSgt` has no interior mutability and can be accessed concurrently.
+unsafe impl Sync for DmaMappedSgt {}
+
+impl DmaMappedSgt {
+    /// # Safety
+    ///
+    /// - `sgt` must be a valid pointer to a `struct sg_table` for the entire lifetime of the
+    ///   returned [`DmaMappedSgt`].
+    /// - The caller must guarantee that `sgt` remains DMA mapped for the entire lifetime of
+    ///   [`DmaMappedSgt`].
+    unsafe fn new(
+        sgt: NonNull<bindings::sg_table>,
+        dev: &Device<Bound>,
+        dir: dma::DataDirection,
+    ) -> Result<Self> {
         // SAFETY:
         // - `dev.as_raw()` is a valid pointer to a `struct device`, which is guaranteed to be
         //   bound to a driver for the duration of this call.
-        // - `sgt.as_raw()` is a valid pointer to a `struct sg_table`.
+        // - `sgt` is a valid pointer to a `struct sg_table`.
         error::to_result(unsafe {
-            bindings::dma_map_sgtable(dev.as_raw(), sgt.as_raw(), dir.into(), 0)
+            bindings::dma_map_sgtable(dev.as_raw(), sgt.as_ptr(), dir.into(), 0)
         })?;
 
-        // INVARIANT: `sgt` was successfully DMA mapped and is owned by this object until drop.
-        Ok(Self { dev, sgt, dir })
+        // INVARIANT: By the safety requirements of this function it is guaranteed that `sgt` is
+        // valid for the entire lifetime of this object instance.
+        Ok(Self {
+            sgt,
+            dev: dev.into(),
+            dir,
+        })
     }
 }
 
-impl Drop for DmaMappedSgt<'_> {
+impl Drop for DmaMappedSgt {
     #[inline]
     fn drop(&mut self) {
         // SAFETY:
         // - `self.dev.as_raw()` is a pointer to a valid `struct device`.
         // - `self.dev` is the same device the mapping has been created for in `Self::new()`.
-        // - `self.sgt.as_raw()` is a valid pointer to a `struct sg_table` for the lifetime of
-        //   `self`.
+        // - `self.sgt.as_ptr()` is a valid pointer to a `struct sg_table` by the type invariants
+        //   of `Self`.
         // - `self.dir` is the same `dma::DataDirection` the mapping has been created with in
         //   `Self::new()`.
         unsafe {
-            bindings::dma_unmap_sgtable(self.dev.as_raw(), self.sgt.as_raw(), self.dir.into(), 0)
+            bindings::dma_unmap_sgtable(self.dev.as_raw(), self.sgt.as_ptr(), self.dir.into(), 0)
         };
     }
 }
 
 /// A transparent wrapper around a `struct sg_table`.
+///
+/// While we could also create the `struct sg_table` in the constructor of [`Owned`], we can't tear
+/// down the `struct sg_table` in [`Owned::drop`]; the drop order in [`Owned`] matters.
 #[repr(transparent)]
 struct RawSGTable(Opaque<bindings::sg_table>);
 
@@ -279,27 +307,38 @@ impl Drop for RawSGTable {
 /// A [`SGTable<Owned>`] signifies that the [`SGTable`] owns all associated resources:
 ///
 /// - The backing memory pages.
-/// - The DMA mapping, released before the table and backing pages are freed.
+/// - The `struct sg_table` allocation (`sgt`).
+/// - The DMA mapping, managed through a [`Devres`]-managed `DmaMappedSgt`.
 ///
 /// Users interact with this type through the [`SGTable`] handle and do not need to manage
 /// [`Owned`] directly.
-pub struct Owned<'a, P> {
+#[pin_data]
+pub struct Owned<P> {
     // Note: The drop order is relevant; we first have to unmap the `struct sg_table`, then free the
     // `struct sg_table` and finally free the backing pages.
-    dma: DmaMappedSgt<'a>,
+    #[pin]
+    dma: Devres<DmaMappedSgt>,
+    sgt: RawSGTable,
     _pages: P,
 }
 
-impl<'a, P> Owned<'a, P>
+// SAFETY: `Owned` can be sent to any task if `P` can be send to any task.
+unsafe impl<P: Send> Send for Owned<P> {}
+
+// SAFETY: `Owned` has no interior mutability and can be accessed concurrently if `P` can be
+// accessed concurrently.
+unsafe impl<P: Sync> Sync for Owned<P> {}
+
+impl<P> Owned<P>
 where
-    for<'b> P: page::AsPageIter<Iter<'b> = VmallocPageIter<'b>> + 'static,
+    for<'a> P: page::AsPageIter<Iter<'a> = VmallocPageIter<'a>> + 'static,
 {
     fn new(
-        dev: &'a Device<Bound>,
+        dev: &Device<Bound>,
         mut pages: P,
         dir: dma::DataDirection,
         flags: alloc::Flags,
-    ) -> Result<Self> {
+    ) -> Result<impl PinInit<Self, Error> + '_> {
         let page_iter = pages.page_iter();
         let size = page_iter.size();
 
@@ -327,22 +366,33 @@ where
 
         let max_segment = max_mapping_size.min(max_seg_size);
 
-        // SAFETY:
-        // - `page_vec` is a `KVec` of valid `struct page *` obtained from `pages`.
-        // - The pages contained in `pages` remain valid for the entire lifetime of the
-        //   `RawSGTable`.
-        let sgt = unsafe { RawSGTable::new(&mut page_vec, size, max_segment, flags) }?;
+        Ok(try_pin_init!(&this in Self {
+            // SAFETY:
+            // - `page_vec` is a `KVec` of valid `struct page *` obtained from `pages`.
+            // - The pages contained in `pages` remain valid for the entire lifetime of the
+            //   `RawSGTable`.
+            sgt: unsafe { RawSGTable::new(&mut page_vec, size, max_segment, flags) }?,
+            dma <- {
+                // SAFETY: `this` is a valid pointer to uninitialized memory.
+                let sgt = unsafe { &raw mut (*this.as_ptr()).sgt }.cast();
 
-        Ok(Self {
-            dma: DmaMappedSgt::new(dev, sgt, dir)?,
+                // SAFETY: `sgt` is guaranteed to be non-null.
+                let sgt = unsafe { NonNull::new_unchecked(sgt) };
+
+                // SAFETY:
+                // - It is guaranteed that the object returned by `DmaMappedSgt::new` won't out-live
+                //   `sgt`.
+                // - `sgt` is never DMA unmapped manually.
+                Devres::new(dev, unsafe { DmaMappedSgt::new(sgt, dev, dir) })
+            },
             _pages: pages,
-        })
+        }))
     }
 }
 
-impl<'a, P> SGTable<Owned<'a, P>>
+impl<P> SGTable<Owned<P>>
 where
-    for<'b> P: page::AsPageIter<Iter<'b> = VmallocPageIter<'b>> + 'static,
+    for<'a> P: page::AsPageIter<Iter<'a> = VmallocPageIter<'a>> + 'static,
 {
     /// Allocates a new scatter-gather table from the given pages and maps it for DMA.
     ///
@@ -351,7 +401,8 @@ where
     /// pages of `P`, and maps the table for DMA with the specified [`Device`] and
     /// [`dma::DataDirection`].
     ///
-    /// The table is tied to the [`Device<Bound>`] lifetime and unmaps the DMA mapping when dropped.
+    /// The DMA mapping is managed through [`Devres`], ensuring that the DMA mapping is unmapped
+    /// once the associated [`Device`] is unbound, or when the [`SGTable<Owned>`] is dropped.
     ///
     /// # Parameters
     ///
@@ -375,38 +426,38 @@ where
     ///     let size = 4 * page::PAGE_SIZE;
     ///     let pages = VVec::<u8>::with_capacity(size, GFP_KERNEL)?;
     ///
-    ///     let sgt = SGTable::new(
+    ///     let sgt = KBox::pin_init(SGTable::new(
     ///         dev,
     ///         pages,
     ///         dma::DataDirection::ToDevice,
     ///         GFP_KERNEL,
-    ///     )?;
+    ///     ), GFP_KERNEL)?;
     ///
     ///     Ok(())
     /// }
     /// ```
     pub fn new(
-        dev: &'a Device<Bound>,
+        dev: &Device<Bound>,
         pages: P,
         dir: dma::DataDirection,
         flags: alloc::Flags,
-    ) -> Result<Self> {
-        Ok(Self {
-            inner: Owned::new(dev, pages, dir, flags)?,
+    ) -> impl PinInit<Self, Error> + '_ {
+        try_pin_init!(Self {
+            inner <- Owned::new(dev, pages, dir, flags)?
         })
     }
 }
 
-impl<P> Deref for SGTable<Owned<'_, P>> {
+impl<P> Deref for SGTable<Owned<P>> {
     type Target = SGTable;
 
     #[inline]
     fn deref(&self) -> &Self::Target {
         // SAFETY:
-        // - `self.inner.dma.sgt.as_raw()` is a valid pointer to a `struct sg_table` for the entire
+        // - `self.inner.sgt.as_raw()` is a valid pointer to a `struct sg_table` for the entire
         //   lifetime of `self`.
         // - The backing `struct sg_table` is not modified for the entire lifetime of `self`.
-        unsafe { SGTable::from_raw(self.inner.dma.sgt.as_raw()) }
+        unsafe { SGTable::from_raw(self.inner.sgt.as_raw()) }
     }
 }
 
@@ -414,7 +465,7 @@ mod private {
     pub trait Sealed {}
 
     impl Sealed for super::Borrowed {}
-    impl<P> Sealed for super::Owned<'_, P> {}
+    impl<P> Sealed for super::Owned<P> {}
 }
 
 /// An [`Iterator`] over the DMA mapped [`SGEntry`] items of an [`SGTable`].

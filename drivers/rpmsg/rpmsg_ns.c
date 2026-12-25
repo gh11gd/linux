@@ -96,10 +96,7 @@ static int rpmsg_ns_probe(struct rpmsg_device *rpdev)
 }
 
 static struct rpmsg_driver rpmsg_ns_driver = {
-	.drv = {
-		.name = KBUILD_MODNAME,
-		.support_driver_override = true,
-	},
+	.drv.name = KBUILD_MODNAME,
 	.probe = rpmsg_ns_probe,
 };
 

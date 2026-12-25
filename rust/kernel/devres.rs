@@ -309,7 +309,7 @@ impl<T: Send + 'static> Devres<T> {
     /// # Errors
     ///
     /// An error is returned if `dev` does not match the same [`Device`] this [`Devres`] instance
-    /// has been created with, or if the encapsulated data has already been revoked.
+    /// has been created with.
     ///
     /// # Examples
     ///
@@ -335,14 +335,13 @@ impl<T: Send + 'static> Devres<T> {
     /// }
     /// ```
     pub fn access<'a>(&'a self, dev: &'a Device<Bound>) -> Result<&'a T> {
-        if self.dev.as_raw() != dev.as_raw() || !self.data().is_available() {
+        if self.dev.as_raw() != dev.as_raw() {
             return Err(EINVAL);
         }
 
-        // SAFETY: `dev` matches `self.dev`, so `&'a Device<Bound>` prevents `self.dev` from
-        // unbinding for `'a`, and `&'a self` prevents `Devres::drop()` for `'a`. Thus, no
-        // revocation can occur between the `.is_available()` check and the end of `'a`, so
-        // `self.data()` has not been revoked and will remain available for `'a`.
+        // SAFETY: `dev` being the same device as the device this `Devres` has been created for
+        // proves that `self.data` hasn't been revoked and is guaranteed to not be revoked as long
+        // as `dev` lives; `dev` lives at least as long as `self`.
         Ok(unsafe { self.data().access() })
     }
 

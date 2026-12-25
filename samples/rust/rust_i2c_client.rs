@@ -78,7 +78,7 @@ use kernel::{
     sync::aref::ARef, //
 };
 
-#[pin_data(PinnedDrop)]
+#[pin_data]
 struct SampleDriver {
     parent_dev: ARef<platform::Device>,
     #[pin]
@@ -127,13 +127,13 @@ impl platform::Driver for SampleDriver {
             }
         })
     }
-}
 
-#[pinned_drop]
-impl PinnedDrop for SampleDriver {
-    fn drop(self: Pin<&mut Self>) {
+    fn unbind<'bound>(
+        pdev: &'bound platform::Device<device::Core<'_>>,
+        _this: Pin<&Self::Data<'bound>>,
+    ) {
         dev_info!(
-            self.parent_dev,
+            pdev.as_ref(),
             "Unbind Rust I2C Client registration sample.\n"
         );
     }
