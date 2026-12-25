@@ -413,7 +413,9 @@ static void gpio_nand_remove(struct platform_device *pdev)
 
 #ifdef CONFIG_OF
 static const struct of_device_id gpio_nand_of_id_table[] = {
-	{ }
+	{
+		/* sentinel */
+	},
 };
 MODULE_DEVICE_TABLE(of, gpio_nand_of_id_table);
 #endif
@@ -421,8 +423,9 @@ MODULE_DEVICE_TABLE(of, gpio_nand_of_id_table);
 static const struct platform_device_id gpio_nand_plat_id_table[] = {
 	{
 		.name	= "ams-delta-nand",
+	}, {
+		/* sentinel */
 	},
-	{ }
 };
 MODULE_DEVICE_TABLE(platform, gpio_nand_plat_id_table);
 

@@ -233,16 +233,6 @@ nogood:
 
 		nrparts++;
 	}
-
-	/*
-	 * An empty FIS table (the directory entry is present but the first
-	 * slot is the end-of-table marker) has no image to report.
-	 */
-	if (!nrparts) {
-		ret = 0;
-		goto out;
-	}
-
 #ifdef CONFIG_MTD_REDBOOT_PARTS_UNALLOCATED
 	if (fl->img->flash_base) {
 		nrparts++;
@@ -322,7 +312,7 @@ nogood:
 
 static const struct of_device_id mtd_parser_redboot_of_match_table[] = {
 	{ .compatible = "redboot-fis" },
-	{ }
+	{},
 };
 MODULE_DEVICE_TABLE(of, mtd_parser_redboot_of_match_table);
 

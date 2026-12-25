@@ -89,7 +89,6 @@ struct qcom_op {
  * @use_ecc:			request the controller to use ECC for the
  *				upcoming read/write
  * @bch_enabled:		flag to tell whether BCH ECC mode is used
- * @registered:		whether the MTD device has been registered
  */
 struct qcom_nand_host {
 	struct qcom_nand_boot_partition *boot_partitions;
@@ -119,7 +118,6 @@ struct qcom_nand_host {
 	bool codeword_fixup;
 	bool use_ecc;
 	bool bch_enabled;
-	bool registered;
 };
 
 static struct qcom_nand_host *to_qcom_nand_host(struct nand_chip *chip)
@@ -375,16 +373,16 @@ qcom_nandc_read_cw_raw(struct mtd_info *mtd, struct nand_chip *chip,
 	}
 
 	if (nandc->props->supports_bam) {
-		nandc_set_read_loc(chip, raw_cw, 0, read_loc, data_size1, 0);
+		nandc_set_read_loc(chip, cw, 0, read_loc, data_size1, 0);
 		read_loc += data_size1;
 
-		nandc_set_read_loc(chip, raw_cw, 1, read_loc, oob_size1, 0);
+		nandc_set_read_loc(chip, cw, 1, read_loc, oob_size1, 0);
 		read_loc += oob_size1;
 
-		nandc_set_read_loc(chip, raw_cw, 2, read_loc, data_size2, 0);
+		nandc_set_read_loc(chip, cw, 2, read_loc, data_size2, 0);
 		read_loc += data_size2;
 
-		nandc_set_read_loc(chip, raw_cw, 3, read_loc, oob_size2, 1);
+		nandc_set_read_loc(chip, cw, 3, read_loc, oob_size2, 1);
 	}
 
 	config_nand_cw_read(chip, false, raw_cw);
@@ -1032,7 +1030,7 @@ static int qcom_nandc_block_bad(struct nand_chip *chip, loff_t ofs)
 	struct qcom_nand_host *host = to_qcom_nand_host(chip);
 	struct qcom_nand_controller *nandc = get_qcom_nand_controller(chip);
 	struct nand_ecc_ctrl *ecc = &chip->ecc;
-	int page, ret, bbpos, bad;
+	int page, ret, bbpos, bad = 0;
 
 	page = (int)(ofs >> chip->page_shift) & chip->pagemask;
 
@@ -1047,12 +1045,11 @@ static int qcom_nandc_block_bad(struct nand_chip *chip, loff_t ofs)
 	qcom_clear_bam_transaction(nandc);
 	ret = copy_last_cw(host, page);
 	if (ret)
-		return ret;
+		goto err;
 
-	ret = qcom_nandc_check_flash_errors(nandc, 1);
-	if (ret) {
+	if (qcom_nandc_check_flash_errors(nandc, 1)) {
 		dev_warn(nandc->dev, "error when trying to read BBM\n");
-		return ret;
+		goto err;
 	}
 
 	bbpos = mtd->writesize - host->cw_size * (ecc->steps - 1);
@@ -1061,7 +1058,7 @@ static int qcom_nandc_block_bad(struct nand_chip *chip, loff_t ofs)
 
 	if (chip->options & NAND_BUSWIDTH_16)
 		bad = bad || (nandc->data_buffer[bbpos + 1] != 0xff);
-
+err:
 	return bad;
 }
 
@@ -1332,22 +1329,21 @@ static int qcom_nand_attach_chip(struct nand_chip *chip)
 	ecc->engine_type = NAND_ECC_ENGINE_TYPE_ON_HOST;
 
 	mtd_set_ooblayout(mtd, &qcom_nand_ooblayout_ops);
+	/* Free the initially allocated BAM transaction for reading the ONFI params */
+	if (nandc->props->supports_bam)
+		qcom_free_bam_transaction(nandc);
+
+	nandc->max_cwperpage = max_t(unsigned int, nandc->max_cwperpage,
+				     cwperpage);
+
 	/* Now allocate the BAM transaction based on updated max_cwperpage */
 	if (nandc->props->supports_bam) {
-		unsigned int old_max_cwperpage = nandc->max_cwperpage;
-		struct bam_transaction *bam_txn;
-
-		nandc->max_cwperpage = max_t(unsigned int, old_max_cwperpage,
-					     cwperpage);
-		bam_txn = qcom_alloc_bam_transaction(nandc);
-		if (!bam_txn) {
-			nandc->max_cwperpage = old_max_cwperpage;
+		nandc->bam_txn = qcom_alloc_bam_transaction(nandc);
+		if (!nandc->bam_txn) {
 			dev_err(nandc->dev,
 				"failed to allocate bam transaction\n");
 			return -ENOMEM;
 		}
-		qcom_free_bam_transaction(nandc);
-		nandc->bam_txn = bam_txn;
 	}
 
 	/*
@@ -2011,9 +2007,9 @@ static int qcom_nand_host_parse_boot_partitions(struct qcom_nand_controller *nan
 	return 0;
 }
 
-static int qcom_nand_host_init(struct qcom_nand_controller *nandc,
-			       struct qcom_nand_host *host,
-			       struct device_node *dn)
+static int qcom_nand_host_init_and_register(struct qcom_nand_controller *nandc,
+					    struct qcom_nand_host *host,
+					    struct device_node *dn)
 {
 	struct nand_chip *chip = &host->chip;
 	struct mtd_info *mtd = nand_to_mtd(chip);
@@ -2056,6 +2052,10 @@ static int qcom_nand_host_init(struct qcom_nand_controller *nandc,
 	if (ret)
 		return ret;
 
+	ret = mtd_device_parse_register(mtd, probes, NULL, NULL, 0);
+	if (ret)
+		goto err;
+
 	if (nandc->props->use_codeword_fixup) {
 		ret = qcom_nand_host_parse_boot_partitions(nandc, host, dn);
 		if (ret)
@@ -2081,39 +2081,16 @@ static int qcom_probe_nand_devices(struct qcom_nand_controller *nandc)
 		if (!host)
 			return -ENOMEM;
 
-		ret = qcom_nand_host_init(nandc, host, child);
+		ret = qcom_nand_host_init_and_register(nandc, host, child);
 		if (ret) {
 			devm_kfree(dev, host);
-			return ret;
+			continue;
 		}
 
 		list_add_tail(&host->node, &nandc->host_list);
 	}
 
-	list_for_each_entry(host, &nandc->host_list, node) {
-		ret = mtd_device_parse_register(nand_to_mtd(&host->chip),
-						probes, NULL, NULL, 0);
-		if (ret)
-			return ret;
-		host->registered = true;
-	}
-
 	return ret;
-}
-
-static void qcom_nandc_cleanup_chips(struct qcom_nand_controller *nandc)
-{
-	struct qcom_nand_host *host, *tmp;
-	int ret;
-
-	list_for_each_entry_safe(host, tmp, &nandc->host_list, node) {
-		if (host->registered) {
-			ret = mtd_device_unregister(nand_to_mtd(&host->chip));
-			WARN_ON(ret);
-		}
-		nand_cleanup(&host->chip);
-		list_del(&host->node);
-	}
 }
 
 /* parse custom DT properties here */
@@ -2206,12 +2183,10 @@ static int qcom_nandc_probe(struct platform_device *pdev)
 
 	ret = qcom_probe_nand_devices(nandc);
 	if (ret)
-		goto err_cleanup_chips;
+		goto err_setup;
 
 	return 0;
 
-err_cleanup_chips:
-	qcom_nandc_cleanup_chips(nandc);
 err_setup:
 	qcom_nandc_unalloc(nandc);
 err_nandc_alloc:
@@ -2228,8 +2203,16 @@ static void qcom_nandc_remove(struct platform_device *pdev)
 {
 	struct qcom_nand_controller *nandc = platform_get_drvdata(pdev);
 	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	struct qcom_nand_host *host;
+	struct nand_chip *chip;
+	int ret;
 
-	qcom_nandc_cleanup_chips(nandc);
+	list_for_each_entry(host, &nandc->host_list, node) {
+		chip = &host->chip;
+		ret = mtd_device_unregister(nand_to_mtd(chip));
+		WARN_ON(ret);
+		nand_cleanup(chip);
+	}
 
 	qcom_nandc_unalloc(nandc);
 
@@ -2312,7 +2295,7 @@ static const struct of_device_id qcom_nandc_of_match[] = {
 		.compatible = "qcom,sdx55-nand",
 		.data = &sdx55_nandc_props,
 	},
-	{ }
+	{}
 };
 MODULE_DEVICE_TABLE(of, qcom_nandc_of_match);
 

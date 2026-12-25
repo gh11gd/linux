@@ -86,7 +86,6 @@
 struct ma35_nand_chip {
 	struct list_head node;
 	struct nand_chip chip;
-	bool registered;
 
 	u32 eccstatus;
 	u8 nsels;
@@ -907,6 +906,12 @@ static int ma35_nand_chip_init(struct device *dev, struct ma35_nand_info *nand,
 	if (ret)
 		return ret;
 
+	ret = mtd_device_register(mtd, NULL, 0);
+	if (ret) {
+		nand_cleanup(chip);
+		return ret;
+	}
+
 	list_add_tail(&nvtnand->node, &nand->chips);
 
 	return 0;
@@ -920,10 +925,8 @@ static void ma35_chips_cleanup(struct ma35_nand_info *nand)
 
 	list_for_each_entry_safe(nvtnand, tmp, &nand->chips, node) {
 		chip = &nvtnand->chip;
-		if (nvtnand->registered) {
-			ret = mtd_device_unregister(nand_to_mtd(chip));
-			WARN_ON(ret);
-		}
+		ret = mtd_device_unregister(nand_to_mtd(chip));
+		WARN_ON(ret);
 		nand_cleanup(chip);
 		list_del(&nvtnand->node);
 	}
@@ -931,7 +934,6 @@ static void ma35_chips_cleanup(struct ma35_nand_info *nand)
 
 static int ma35_nand_chips_init(struct device *dev, struct ma35_nand_info *nand)
 {
-	struct ma35_nand_chip *nvtnand;
 	struct device_node *np = dev->of_node;
 	int ret;
 
@@ -942,16 +944,6 @@ static int ma35_nand_chips_init(struct device *dev, struct ma35_nand_info *nand)
 			return ret;
 		}
 	}
-
-	list_for_each_entry(nvtnand, &nand->chips, node) {
-		ret = mtd_device_register(nand_to_mtd(&nvtnand->chip), NULL, 0);
-		if (ret) {
-			ma35_chips_cleanup(nand);
-			return ret;
-		}
-		nvtnand->registered = true;
-	}
-
 	return 0;
 }
 
@@ -1015,7 +1007,7 @@ static void ma35_nand_remove(struct platform_device *pdev)
 
 static const struct of_device_id ma35_nand_of_match[] = {
 	{ .compatible = "nuvoton,ma35d1-nand-controller" },
-	{ }
+	{},
 };
 MODULE_DEVICE_TABLE(of, ma35_nand_of_match);
 

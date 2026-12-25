@@ -16,8 +16,7 @@ static int oob_sm_ooblayout_ecc(struct mtd_info *mtd, int section,
 		return -ERANGE;
 
 	oobregion->length = 3;
-	oobregion->offset = section ? offsetof(struct sm_oob, ecc1) :
-				      offsetof(struct sm_oob, ecc2);
+	oobregion->offset = ((section + 1) * 8) - 3;
 
 	return 0;
 }
@@ -100,38 +99,30 @@ static const struct mtd_ooblayout_ops oob_sm_small_ops = {
 static int sm_block_markbad(struct nand_chip *chip, loff_t ofs)
 {
 	struct mtd_info *mtd = nand_to_mtd(chip);
-	int chipnr = ofs >> chip->chip_shift;
-	int page = ofs >> chip->page_shift;
-	u8 status;
+	struct mtd_oob_ops ops = { };
+	struct sm_oob oob;
 	int ret;
 
-	ret = nand_reset(chip, chipnr);
-	if (ret)
-		return ret;
+	memset(&oob, -1, SM_OOB_SIZE);
+	oob.block_status = 0x0F;
 
-	nand_select_target(chip, chipnr);
-	if (!(chip->options & NAND_BROKEN_XD) &&
-	    !chip->controller->controller_wp) {
-		ret = nand_status_op(chip, &status);
-		if (ret)
-			goto out;
-		if (!(status & NAND_STATUS_WP)) {
-			ret = -EROFS;
-			goto out;
-		}
+	/* As long as this function is called on erase block boundaries
+		it will work correctly for 256 byte nand */
+	ops.mode = MTD_OPS_PLACE_OOB;
+	ops.ooboffs = 0;
+	ops.ooblen = mtd->oobsize;
+	ops.oobbuf = (void *)&oob;
+	ops.datbuf = NULL;
+
+
+	ret = mtd_write_oob(mtd, ofs, &ops);
+	if (ret < 0 || ops.oobretlen != SM_OOB_SIZE) {
+		pr_notice("sm_common: can't mark sector at %i as bad\n",
+			  (int)ofs);
+		return -EIO;
 	}
 
-	if (page == chip->pagecache.page)
-		chip->pagecache.page = -1;
-
-	memset(chip->oob_poi, 0xff, mtd->oobsize);
-	chip->oob_poi[chip->badblockpos] = 0x0f;
-
-	/* The NAND core already holds the chip and controller locks. */
-	ret = chip->ecc.write_oob(chip, page & chip->pagemask);
-out:
-	nand_deselect_target(chip);
-	return ret;
+	return 0;
 }
 
 static struct nand_flash_dev nand_smartmedia_flash_ids[] = {
@@ -167,7 +158,7 @@ static struct nand_flash_dev nand_xd_flash_ids[] = {
 	{NULL}
 };
 
-int sm_attach_chip(struct nand_chip *chip)
+static int sm_attach_chip(struct nand_chip *chip)
 {
 	struct mtd_info *mtd = nand_to_mtd(chip);
 
@@ -186,7 +177,10 @@ int sm_attach_chip(struct nand_chip *chip)
 
 	return 0;
 }
-EXPORT_SYMBOL_GPL(sm_attach_chip);
+
+static const struct nand_controller_ops sm_controller_ops = {
+	.attach_chip = sm_attach_chip,
+};
 
 int sm_register_device(struct mtd_info *mtd, int smartmedia)
 {
@@ -197,6 +191,7 @@ int sm_register_device(struct mtd_info *mtd, int smartmedia)
 	chip->options |= NAND_SKIP_BBTSCAN;
 
 	/* Scan for card properties */
+	chip->legacy.dummy_controller.ops = &sm_controller_ops;
 	flash_ids = smartmedia ? nand_smartmedia_flash_ids : nand_xd_flash_ids;
 	ret = nand_scan_with_ids(chip, 1, flash_ids);
 	if (ret)

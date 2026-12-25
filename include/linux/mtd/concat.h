@@ -8,7 +8,6 @@
 #ifndef MTD_CONCAT_H
 #define MTD_CONCAT_H
 
-#include <linux/mtd/mtd.h>
 
 /*
  * Our storage structure:

@@ -984,8 +984,7 @@ static const struct platform_device_id s3c_onenand_driver_ids[] = {
 	}, {
 		.name		= "s5pc110-onenand",
 		.driver_data	= TYPE_S5PC110,
-	},
-	{ }
+	}, { },
 };
 MODULE_DEVICE_TABLE(platform, s3c_onenand_driver_ids);
 

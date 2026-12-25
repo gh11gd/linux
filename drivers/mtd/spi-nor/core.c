@@ -98,7 +98,13 @@ void spi_nor_spimem_setup_op(const struct spi_nor *nor,
 		op->data.buswidth = spi_nor_get_protocol_data_nbits(proto);
 
 	if (spi_nor_protocol_is_dtr(proto)) {
-		/* we only support 1S-nD-nD or 8D-8D-8D */
+		/*
+		 * SPIMEM supports mixed DTR modes, but right now we can only
+		 * have all phases either DTR or STR. IOW, SPIMEM can have
+		 * something like 4S-4D-4D, but SPI NOR can't. So, set all 4
+		 * phases to either DTR or STR.
+		 */
+		op->cmd.dtr = true;
 		op->addr.dtr = true;
 		op->dummy.dtr = true;
 		op->data.dtr = true;
@@ -106,16 +112,13 @@ void spi_nor_spimem_setup_op(const struct spi_nor *nor,
 		/* 2 bytes per clock cycle in DTR mode. */
 		op->dummy.nbytes *= 2;
 
-		if (proto == SNOR_PROTO_8_8_8_DTR) {
-			op->cmd.dtr = true;
-			ext = spi_nor_get_cmd_ext(nor, op);
-			op->cmd.opcode = (op->cmd.opcode << 8) | ext;
-			op->cmd.nbytes = 2;
-
-			if (params->flags & SNOR_F_SWAP16)
-				op->data.swap16 = true;
-		}
+		ext = spi_nor_get_cmd_ext(nor, op);
+		op->cmd.opcode = (op->cmd.opcode << 8) | ext;
+		op->cmd.nbytes = 2;
 	}
+
+	if (proto == SNOR_PROTO_8_8_8_DTR && params->flags & SNOR_F_SWAP16)
+		op->data.swap16 = true;
 }
 
 /**
@@ -576,8 +579,8 @@ static int spi_nor_rww_start_rdst(struct spi_nor *nor)
 	if (rww->ongoing_io || rww->ongoing_rd)
 		return -EAGAIN;
 
-	WRITE_ONCE(rww->ongoing_io, true);
-	WRITE_ONCE(rww->ongoing_rd, true);
+	rww->ongoing_io = true;
+	rww->ongoing_rd = true;
 
 	return 0;
 }
@@ -588,8 +591,8 @@ static void spi_nor_rww_end_rdst(struct spi_nor *nor)
 
 	guard(mutex)(&nor->lock);
 
-	WRITE_ONCE(rww->ongoing_io, false);
-	WRITE_ONCE(rww->ongoing_rd, false);
+	rww->ongoing_io = false;
+	rww->ongoing_rd = false;
 }
 
 static int spi_nor_lock_rdst(struct spi_nor *nor)
@@ -650,8 +653,6 @@ static int spi_nor_wait_till_ready_with_timeout(struct spi_nor *nor,
 	deadline = jiffies + timeout_jiffies;
 
 	while (!timeout) {
-		cond_resched();
-
 		if (time_after_eq(jiffies, deadline))
 			timeout = 1;
 
@@ -660,6 +661,8 @@ static int spi_nor_wait_till_ready_with_timeout(struct spi_nor *nor,
 			return ret;
 		if (ret)
 			return 0;
+
+		cond_resched();
 	}
 
 	dev_dbg(nor->dev, "flash operation timed out\n");
@@ -839,7 +842,7 @@ int spi_nor_read_sr2(struct spi_nor *nor, u8 *sr2)
 	struct spi_nor_flash_parameter *params = nor->params;
 
 	if (!params->opcodes.read_sr2)
-		return -EOPNOTSUPP;
+		return -EINVAL;
 
 	return spi_nor_read_sr_ll(nor, params->opcodes.read_sr2, sr2, 1);
 }
@@ -1149,59 +1152,6 @@ static void spi_nor_offset_to_banks(u64 bank_size, loff_t start, size_t len,
 	*last = DIV_ROUND_DOWN_ULL(start + len - 1, bank_size);
 }
 
-static unsigned int spi_nor_banks_mask(struct spi_nor *nor, loff_t start,
-				       size_t len)
-{
-	unsigned int mask = 0;
-	u8 first, last;
-	int bank;
-
-	spi_nor_offset_to_banks(nor->params->bank_size, start, len, &first, &last);
-	for (bank = first; bank <= last; bank++)
-		mask |= BIT(bank);
-
-	return mask;
-}
-
-static bool spi_nor_rww_no_ongoing(struct spi_nor *nor)
-{
-	struct spi_nor_rww *rww = &nor->rww;
-
-	return !READ_ONCE(rww->ongoing_io) &&
-	       !READ_ONCE(rww->ongoing_rd) &&
-	       !READ_ONCE(rww->ongoing_pe);
-}
-
-static bool spi_nor_rww_can_start_io(struct spi_nor *nor)
-{
-	return !READ_ONCE(nor->rww.ongoing_io);
-}
-
-static bool spi_nor_rww_can_start_exclusive(struct spi_nor *nor)
-{
-	return spi_nor_rww_no_ongoing(nor);
-}
-
-static bool spi_nor_rww_can_start_pe(struct spi_nor *nor, loff_t start, size_t len)
-{
-	struct spi_nor_rww *rww = &nor->rww;
-
-	return spi_nor_rww_no_ongoing(nor) &&
-	       !(READ_ONCE(rww->used_banks) &
-		 spi_nor_banks_mask(nor, start, len));
-}
-
-static bool spi_nor_rww_can_start_rd(struct spi_nor *nor, loff_t start, size_t len)
-{
-	struct spi_nor_rww *rww = &nor->rww;
-
-	if (READ_ONCE(rww->ongoing_io) || READ_ONCE(rww->ongoing_rd))
-		return false;
-
-	return !(READ_ONCE(rww->used_banks) &
-		 spi_nor_banks_mask(nor, start, len));
-}
-
 /* Generic helpers for internal locking and serialization */
 static bool spi_nor_rww_start_io(struct spi_nor *nor)
 {
@@ -1212,7 +1162,7 @@ static bool spi_nor_rww_start_io(struct spi_nor *nor)
 	if (rww->ongoing_io)
 		return false;
 
-	WRITE_ONCE(rww->ongoing_io, true);
+	rww->ongoing_io = true;
 
 	return true;
 }
@@ -1220,24 +1170,15 @@ static bool spi_nor_rww_start_io(struct spi_nor *nor)
 static void spi_nor_rww_end_io(struct spi_nor *nor)
 {
 	guard(mutex)(&nor->lock);
-	WRITE_ONCE(nor->rww.ongoing_io, false);
+	nor->rww.ongoing_io = false;
 }
 
 static int spi_nor_lock_device(struct spi_nor *nor)
 {
-	int ret;
-
 	if (!spi_nor_use_parallel_locking(nor))
 		return 0;
 
-	for (;;) {
-		ret = wait_event_killable(nor->rww.wait,
-					  spi_nor_rww_can_start_io(nor));
-		if (ret)
-			return ret;
-		if (spi_nor_rww_start_io(nor))
-			return 0;
-	}
+	return wait_event_killable(nor->rww.wait, spi_nor_rww_start_io(nor));
 }
 
 static void spi_nor_unlock_device(struct spi_nor *nor)
@@ -1258,9 +1199,9 @@ static bool spi_nor_rww_start_exclusive(struct spi_nor *nor)
 	if (rww->ongoing_io || rww->ongoing_rd || rww->ongoing_pe)
 		return false;
 
-	WRITE_ONCE(rww->ongoing_io, true);
-	WRITE_ONCE(rww->ongoing_rd, true);
-	WRITE_ONCE(rww->ongoing_pe, true);
+	rww->ongoing_io = true;
+	rww->ongoing_rd = true;
+	rww->ongoing_pe = true;
 
 	return true;
 }
@@ -1270,9 +1211,9 @@ static void spi_nor_rww_end_exclusive(struct spi_nor *nor)
 	struct spi_nor_rww *rww = &nor->rww;
 
 	guard(mutex)(&nor->lock);
-	WRITE_ONCE(rww->ongoing_io, false);
-	WRITE_ONCE(rww->ongoing_rd, false);
-	WRITE_ONCE(rww->ongoing_pe, false);
+	rww->ongoing_io = false;
+	rww->ongoing_rd = false;
+	rww->ongoing_pe = false;
 }
 
 int spi_nor_prep_and_lock(struct spi_nor *nor)
@@ -1283,19 +1224,11 @@ int spi_nor_prep_and_lock(struct spi_nor *nor)
 	if (ret)
 		return ret;
 
-	if (!spi_nor_use_parallel_locking(nor)) {
+	if (!spi_nor_use_parallel_locking(nor))
 		mutex_lock(&nor->lock);
-		return 0;
-	}
-
-	for (;;) {
+	else
 		ret = wait_event_killable(nor->rww.wait,
-					  spi_nor_rww_can_start_exclusive(nor));
-		if (ret)
-			break;
-		if (spi_nor_rww_start_exclusive(nor))
-			break;
-	}
+					  spi_nor_rww_start_exclusive(nor));
 
 	if (ret)
 		spi_nor_unprep(nor);
@@ -1319,19 +1252,25 @@ void spi_nor_unlock_and_unprep(struct spi_nor *nor)
 static bool spi_nor_rww_start_pe(struct spi_nor *nor, loff_t start, size_t len)
 {
 	struct spi_nor_rww *rww = &nor->rww;
-	unsigned int banks;
+	unsigned int used_banks = 0;
+	u8 first, last;
+	int bank;
 
 	guard(mutex)(&nor->lock);
 
 	if (rww->ongoing_io || rww->ongoing_rd || rww->ongoing_pe)
 		return false;
 
-	banks = spi_nor_banks_mask(nor, start, len);
-	if (rww->used_banks & banks)
-		return false;
+	spi_nor_offset_to_banks(nor->params->bank_size, start, len, &first, &last);
+	for (bank = first; bank <= last; bank++) {
+		if (rww->used_banks & BIT(bank))
+			return false;
 
-	WRITE_ONCE(rww->used_banks, rww->used_banks | banks);
-	WRITE_ONCE(rww->ongoing_pe, true);
+		used_banks |= BIT(bank);
+	}
+
+	rww->used_banks |= used_banks;
+	rww->ongoing_pe = true;
 
 	return true;
 }
@@ -1339,12 +1278,16 @@ static bool spi_nor_rww_start_pe(struct spi_nor *nor, loff_t start, size_t len)
 static void spi_nor_rww_end_pe(struct spi_nor *nor, loff_t start, size_t len)
 {
 	struct spi_nor_rww *rww = &nor->rww;
+	u8 first, last;
+	int bank;
 
 	guard(mutex)(&nor->lock);
 
-	WRITE_ONCE(rww->used_banks,
-		   rww->used_banks & ~spi_nor_banks_mask(nor, start, len));
-	WRITE_ONCE(rww->ongoing_pe, false);
+	spi_nor_offset_to_banks(nor->params->bank_size, start, len, &first, &last);
+	for (bank = first; bank <= last; bank++)
+		rww->used_banks &= ~BIT(bank);
+
+	rww->ongoing_pe = false;
 }
 
 static int spi_nor_prep_and_lock_pe(struct spi_nor *nor, loff_t start, size_t len)
@@ -1355,19 +1298,11 @@ static int spi_nor_prep_and_lock_pe(struct spi_nor *nor, loff_t start, size_t le
 	if (ret)
 		return ret;
 
-	if (!spi_nor_use_parallel_locking(nor)) {
+	if (!spi_nor_use_parallel_locking(nor))
 		mutex_lock(&nor->lock);
-		return 0;
-	}
-
-	for (;;) {
+	else
 		ret = wait_event_killable(nor->rww.wait,
-					  spi_nor_rww_can_start_pe(nor, start, len));
-		if (ret)
-			break;
-		if (spi_nor_rww_start_pe(nor, start, len))
-			break;
-	}
+					  spi_nor_rww_start_pe(nor, start, len));
 
 	if (ret)
 		spi_nor_unprep(nor);
@@ -1391,20 +1326,26 @@ static void spi_nor_unlock_and_unprep_pe(struct spi_nor *nor, loff_t start, size
 static bool spi_nor_rww_start_rd(struct spi_nor *nor, loff_t start, size_t len)
 {
 	struct spi_nor_rww *rww = &nor->rww;
-	unsigned int banks;
+	unsigned int used_banks = 0;
+	u8 first, last;
+	int bank;
 
 	guard(mutex)(&nor->lock);
 
 	if (rww->ongoing_io || rww->ongoing_rd)
 		return false;
 
-	banks = spi_nor_banks_mask(nor, start, len);
-	if (rww->used_banks & banks)
-		return false;
+	spi_nor_offset_to_banks(nor->params->bank_size, start, len, &first, &last);
+	for (bank = first; bank <= last; bank++) {
+		if (rww->used_banks & BIT(bank))
+			return false;
 
-	WRITE_ONCE(rww->used_banks, rww->used_banks | banks);
-	WRITE_ONCE(rww->ongoing_io, true);
-	WRITE_ONCE(rww->ongoing_rd, true);
+		used_banks |= BIT(bank);
+	}
+
+	rww->used_banks |= used_banks;
+	rww->ongoing_io = true;
+	rww->ongoing_rd = true;
 
 	return true;
 }
@@ -1412,13 +1353,17 @@ static bool spi_nor_rww_start_rd(struct spi_nor *nor, loff_t start, size_t len)
 static void spi_nor_rww_end_rd(struct spi_nor *nor, loff_t start, size_t len)
 {
 	struct spi_nor_rww *rww = &nor->rww;
+	u8 first, last;
+	int bank;
 
 	guard(mutex)(&nor->lock);
 
-	WRITE_ONCE(rww->used_banks,
-		   rww->used_banks & ~spi_nor_banks_mask(nor, start, len));
-	WRITE_ONCE(rww->ongoing_io, false);
-	WRITE_ONCE(rww->ongoing_rd, false);
+	spi_nor_offset_to_banks(nor->params->bank_size, start, len, &first, &last);
+	for (bank = first; bank <= last; bank++)
+		nor->rww.used_banks &= ~BIT(bank);
+
+	rww->ongoing_io = false;
+	rww->ongoing_rd = false;
 }
 
 static int spi_nor_prep_and_lock_rd(struct spi_nor *nor, loff_t start, size_t len)
@@ -1429,19 +1374,11 @@ static int spi_nor_prep_and_lock_rd(struct spi_nor *nor, loff_t start, size_t le
 	if (ret)
 		return ret;
 
-	if (!spi_nor_use_parallel_locking(nor)) {
+	if (!spi_nor_use_parallel_locking(nor))
 		mutex_lock(&nor->lock);
-		return 0;
-	}
-
-	for (;;) {
+	else
 		ret = wait_event_killable(nor->rww.wait,
-					  spi_nor_rww_can_start_rd(nor, start, len));
-		if (ret)
-			break;
-		if (spi_nor_rww_start_rd(nor, start, len))
-			break;
-	}
+					  spi_nor_rww_start_rd(nor, start, len));
 
 	if (ret)
 		spi_nor_unprep(nor);

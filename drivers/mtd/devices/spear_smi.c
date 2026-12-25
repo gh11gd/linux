@@ -998,10 +998,6 @@ static int spear_smi_probe(struct platform_device *pdev)
 		goto err;
 	}
 
-	mutex_init(&dev->lock);
-	init_waitqueue_head(&dev->cmd_complete);
-	spear_smi_hw_init(dev);
-
 	ret = devm_request_irq(&pdev->dev, irq, spear_smi_int_handler, 0,
 			       pdev->name, dev);
 	if (ret) {
@@ -1009,6 +1005,9 @@ static int spear_smi_probe(struct platform_device *pdev)
 		goto err;
 	}
 
+	mutex_init(&dev->lock);
+	init_waitqueue_head(&dev->cmd_complete);
+	spear_smi_hw_init(dev);
 	platform_set_drvdata(pdev, dev);
 
 	/* loop for each serial nor-flash which is connected to smi */
@@ -1050,6 +1049,7 @@ static void spear_smi_remove(struct platform_device *pdev)
 	}
 }
 
+#ifdef CONFIG_PM_SLEEP
 static int spear_smi_suspend(struct device *dev)
 {
 	struct spear_smi *sdev = dev_get_drvdata(dev);
@@ -1072,13 +1072,14 @@ static int spear_smi_resume(struct device *dev)
 		spear_smi_hw_init(sdev);
 	return ret;
 }
+#endif
 
-static DEFINE_SIMPLE_DEV_PM_OPS(spear_smi_pm_ops, spear_smi_suspend, spear_smi_resume);
+static SIMPLE_DEV_PM_OPS(spear_smi_pm_ops, spear_smi_suspend, spear_smi_resume);
 
 #ifdef CONFIG_OF
 static const struct of_device_id spear_smi_id_table[] = {
 	{ .compatible = "st,spear600-smi" },
-	{ }
+	{}
 };
 MODULE_DEVICE_TABLE(of, spear_smi_id_table);
 #endif
@@ -1088,7 +1089,7 @@ static struct platform_driver spear_smi_driver = {
 		.name = "smi",
 		.bus = &platform_bus_type,
 		.of_match_table = of_match_ptr(spear_smi_id_table),
-		.pm = pm_sleep_ptr(&spear_smi_pm_ops),
+		.pm = &spear_smi_pm_ops,
 	},
 	.probe = spear_smi_probe,
 	.remove = spear_smi_remove,

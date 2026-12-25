@@ -12,7 +12,6 @@
 #include <linux/jiffies.h>
 #include <linux/workqueue.h>
 #include <linux/interrupt.h>
-#include <linux/lockdep.h>
 #include <linux/pci.h>
 #include <linux/pci_ids.h>
 #include <linux/delay.h>
@@ -125,11 +124,11 @@ static void r852_dma_enable(struct r852_device *dev)
 }
 
 /*
- * Disable DMA under irqlock and record the result of the active transfer.
+ * Disable dma, called from the interrupt handler, which specifies
+ * success of the operation via 'error' argument
  */
 static void r852_dma_done(struct r852_device *dev, int error)
 {
-	lockdep_assert_held(&dev->irqlock);
 	WARN_ON(dev->dma_stage == 0);
 
 	r852_write_reg_dword(dev, R852_DMA_IRQ_STA,
@@ -146,11 +145,10 @@ static void r852_dma_done(struct r852_device *dev, int error)
 	dev->dma_error = error;
 	dev->dma_stage = 0;
 
-	if (dev->phys_dma_addr != dev->phys_bounce_buffer)
+	if (dev->phys_dma_addr && dev->phys_dma_addr != dev->phys_bounce_buffer)
 		dma_unmap_single(&dev->pci_dev->dev, dev->phys_dma_addr,
 			R852_DMA_LEN,
 			dev->dma_dir ? DMA_FROM_DEVICE : DMA_TO_DEVICE);
-	dev->phys_dma_addr = 0;
 }
 
 /*
@@ -177,7 +175,18 @@ static void r852_do_dma(struct r852_device *dev, uint8_t *buf, int do_read)
 	unsigned long flags;
 	int error;
 
+	dev->dma_error = 0;
+
+	/* Set dma direction */
+	dev->dma_dir = do_read;
+	dev->dma_stage = 1;
+	reinit_completion(&dev->dma_done);
+
 	dbg_verbose("doing dma %s ", do_read ? "read" : "write");
+
+	/* Set initial dma state: for reading first fill on board buffer,
+	  from device, for writes first fill the buffer  from memory*/
+	dev->dma_state = do_read ? DMA_INTERNAL : DMA_MEMORY;
 
 	/* if incoming buffer is not page aligned, we should do bounce */
 	if ((unsigned long)buf & (R852_DMA_LEN-1))
@@ -200,26 +209,16 @@ static void r852_do_dma(struct r852_device *dev, uint8_t *buf, int do_read)
 
 	/* Enable DMA */
 	spin_lock_irqsave(&dev->irqlock, flags);
-	r852_write_reg_dword(dev, R852_DMA_IRQ_STA, R852_DMA_IRQ_MASK);
-	dev->dma_error = 0;
-	dev->dma_dir = do_read;
-	dev->dma_stage = 1;
-	dev->dma_state = do_read ? DMA_INTERNAL : DMA_MEMORY;
-	reinit_completion(&dev->dma_done);
 	r852_dma_enable(dev);
 	spin_unlock_irqrestore(&dev->irqlock, flags);
 
 	/* Wait till complete */
 	error = r852_dma_wait(dev);
 
-	spin_lock_irqsave(&dev->irqlock, flags);
-	if (error && dev->dma_stage)
+	if (error) {
 		r852_dma_done(dev, error);
-	error = dev->dma_error;
-	spin_unlock_irqrestore(&dev->irqlock, flags);
-
-	if (error)
 		return;
+	}
 
 	if (do_read && bounce)
 		memcpy((void *)buf, dev->bounce_buffer, R852_DMA_LEN);
@@ -555,28 +554,18 @@ static void r852_engine_disable(struct r852_device *dev)
 }
 
 /*
- * Sample card presence and the properties needed for registration
+ * Test if card is present
  */
 
-static bool r852_card_update_present(struct r852_device *dev)
+static void r852_card_update_present(struct r852_device *dev)
 {
 	unsigned long flags;
 	uint8_t reg;
-	bool present;
 
 	spin_lock_irqsave(&dev->irqlock, flags);
 	reg = r852_read_reg(dev, R852_CARD_STA);
-	present = !!(reg & R852_CARD_STA_PRESENT);
-	dev->card_detected = present;
-	dev->card_unstable = 0;
-	if (present && !dev->card_registered) {
-		dev->readonly = reg & R852_CARD_STA_RO;
-		reg = r852_read_reg(dev, R852_DMA_CAP);
-		dev->sm = (reg & (R852_DMA1 | R852_DMA2)) && (reg & R852_SMBIT);
-	}
+	dev->card_detected = !!(reg & R852_CARD_STA_PRESENT);
 	spin_unlock_irqrestore(&dev->irqlock, flags);
-
-	return present;
 }
 
 /*
@@ -585,14 +574,8 @@ static bool r852_card_update_present(struct r852_device *dev)
  */
 static void r852_update_card_detect(struct r852_device *dev)
 {
-	unsigned long flags;
-	int card_detect_reg;
-
-	spin_lock_irqsave(&dev->irqlock, flags);
-	if (dev->card_unstable)
-		goto out;
-
-	card_detect_reg = r852_read_reg(dev, R852_CARD_IRQ_ENABLE);
+	int card_detect_reg = r852_read_reg(dev, R852_CARD_IRQ_ENABLE);
+	dev->card_unstable = 0;
 
 	card_detect_reg &= ~(R852_CARD_IRQ_REMOVE | R852_CARD_IRQ_INSERT);
 	card_detect_reg |= R852_CARD_IRQ_GENABLE;
@@ -601,8 +584,6 @@ static void r852_update_card_detect(struct r852_device *dev)
 		R852_CARD_IRQ_REMOVE : R852_CARD_IRQ_INSERT;
 
 	r852_write_reg(dev, R852_CARD_IRQ_ENABLE, card_detect_reg);
-out:
-	spin_unlock_irqrestore(&dev->irqlock, flags);
 }
 
 static ssize_t media_type_show(struct device *sys_dev,
@@ -618,6 +599,32 @@ static ssize_t media_type_show(struct device *sys_dev,
 static DEVICE_ATTR_RO(media_type);
 
 
+/* Detect properties of card in slot */
+static void r852_update_media_status(struct r852_device *dev)
+{
+	uint8_t reg;
+	unsigned long flags;
+	int readonly;
+
+	spin_lock_irqsave(&dev->irqlock, flags);
+	if (!dev->card_detected) {
+		message("card removed");
+		spin_unlock_irqrestore(&dev->irqlock, flags);
+		return ;
+	}
+
+	readonly  = r852_read_reg(dev, R852_CARD_STA) & R852_CARD_STA_RO;
+	reg = r852_read_reg(dev, R852_DMA_CAP);
+	dev->sm = (reg & (R852_DMA1 | R852_DMA2)) && (reg & R852_SMBIT);
+
+	message("detected %s %s card in slot",
+		dev->sm ? "SmartMedia" : "xD",
+		readonly ? "readonly" : "writeable");
+
+	dev->readonly = readonly;
+	spin_unlock_irqrestore(&dev->irqlock, flags);
+}
+
 /*
  * Register the nand device
  * Called when the card is detected
@@ -625,7 +632,6 @@ static DEVICE_ATTR_RO(media_type);
 static int r852_register_nand_device(struct r852_device *dev)
 {
 	struct mtd_info *mtd = nand_to_mtd(dev->chip);
-	unsigned long flags;
 
 	WARN_ON(dev->card_registered);
 
@@ -633,11 +639,6 @@ static int r852_register_nand_device(struct r852_device *dev)
 
 	if (dev->readonly)
 		dev->chip->options |= NAND_ROM;
-
-	if (dev->dma_usable) {
-		dev->chip->options |= NAND_USES_DMA;
-		dev->chip->buf_align = R852_DMA_LEN;
-	}
 
 	r852_engine_enable(dev);
 
@@ -655,12 +656,8 @@ error3:
 	WARN_ON(mtd_device_unregister(nand_to_mtd(dev->chip)));
 	nand_cleanup(dev->chip);
 error1:
-	r852_engine_disable(dev);
 	/* Force card redetect */
-	spin_lock_irqsave(&dev->irqlock, flags);
-	if (!dev->card_unstable)
-		dev->card_detected = 0;
-	spin_unlock_irqrestore(&dev->irqlock, flags);
+	dev->card_detected = 0;
 	return -1;
 }
 
@@ -687,25 +684,23 @@ static void r852_card_detect_work(struct work_struct *work)
 {
 	struct r852_device *dev =
 		container_of(work, struct r852_device, card_detect_work.work);
-	bool present;
 
-	present = r852_card_update_present(dev);
+	r852_card_update_present(dev);
 	r852_update_card_detect(dev);
+	dev->card_unstable = 0;
 
 	/* False alarm */
-	if (present == dev->card_registered)
+	if (dev->card_detected == dev->card_registered)
 		goto exit;
 
+	/* Read media properties */
+	r852_update_media_status(dev);
+
 	/* Register the card */
-	if (present) {
-		message("detected %s %s card in slot",
-			dev->sm ? "SmartMedia" : "xD",
-			dev->readonly ? "readonly" : "writeable");
+	if (dev->card_detected)
 		r852_register_nand_device(dev);
-	} else {
-		message("card removed");
+	else
 		r852_unregister_nand_device(dev);
-	}
 exit:
 	r852_update_card_detect(dev);
 }
@@ -771,16 +766,18 @@ static irqreturn_t r852_irq(int irq, void *data)
 
 		ret = IRQ_HANDLED;
 
-		/* Ignore late interrupts after a timeout. */
-		if (dev->dma_stage == 0)
-			goto out;
-
 		if (dma_status & R852_DMA_IRQ_ERROR) {
 			dbg("received dma error IRQ");
 			r852_dma_done(dev, -EIO);
 			complete(&dev->dma_done);
 			goto out;
 		}
+
+		/* received DMA interrupt out of nowhere? */
+		WARN_ON_ONCE(dev->dma_stage == 0);
+
+		if (dev->dma_stage == 0)
+			goto out;
 
 		/* done device access */
 		if (dev->dma_state == DMA_INTERNAL &&
@@ -823,12 +820,6 @@ out:
 
 static int r852_attach_chip(struct nand_chip *chip)
 {
-	int ret;
-
-	ret = sm_attach_chip(chip);
-	if (ret)
-		return ret;
-
 	if (chip->ecc.engine_type != NAND_ECC_ENGINE_TYPE_ON_HOST)
 		return 0;
 
@@ -842,7 +833,6 @@ static int r852_attach_chip(struct nand_chip *chip)
 
 	/* TODO: hack */
 	chip->ecc.read_oob = r852_read_oob;
-	chip->ecc.write_oob = nand_write_oob_std;
 
 	return 0;
 }
@@ -891,8 +881,6 @@ static int  r852_probe(struct pci_dev *pci_dev, const struct pci_device_id *id)
 	chip->legacy.read_byte = r852_read_byte;
 	chip->legacy.read_buf = r852_read_buf;
 	chip->legacy.write_buf = r852_write_buf;
-
-	chip->ecc.engine_type = NAND_ECC_ENGINE_TYPE_ON_HOST;
 
 	/* init our device structure */
 	dev = kzalloc_obj(struct r852_device);
@@ -1019,12 +1007,13 @@ static void r852_shutdown(struct pci_dev *pci_dev)
 {
 	struct r852_device *dev = pci_get_drvdata(pci_dev);
 
-	disable_delayed_work_sync(&dev->card_detect_work);
+	cancel_delayed_work_sync(&dev->card_detect_work);
 	r852_disable_irqs(dev);
 	synchronize_irq(dev->irq);
 	pci_disable_device(pci_dev);
 }
 
+#ifdef CONFIG_PM_SLEEP
 static int r852_suspend(struct device *device)
 {
 	struct r852_device *dev = dev_get_drvdata(device);
@@ -1077,6 +1066,7 @@ static int r852_resume(struct device *device)
 	r852_update_card_detect(dev);
 	return 0;
 }
+#endif
 
 static const struct pci_device_id r852_pci_id_tbl[] = {
 
@@ -1086,7 +1076,7 @@ static const struct pci_device_id r852_pci_id_tbl[] = {
 
 MODULE_DEVICE_TABLE(pci, r852_pci_id_tbl);
 
-static DEFINE_SIMPLE_DEV_PM_OPS(r852_pm_ops, r852_suspend, r852_resume);
+static SIMPLE_DEV_PM_OPS(r852_pm_ops, r852_suspend, r852_resume);
 
 static struct pci_driver r852_pci_driver = {
 	.name		= DRV_NAME,
@@ -1094,7 +1084,7 @@ static struct pci_driver r852_pci_driver = {
 	.probe		= r852_probe,
 	.remove		= r852_remove,
 	.shutdown	= r852_shutdown,
-	.driver.pm	= pm_sleep_ptr(&r852_pm_ops),
+	.driver.pm	= &r852_pm_ops,
 };
 
 module_pci_driver(r852_pci_driver);

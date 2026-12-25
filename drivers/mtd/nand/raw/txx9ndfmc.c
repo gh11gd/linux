@@ -391,17 +391,21 @@ static void txx9ndfmc_remove(struct platform_device *dev)
 	}
 }
 
+#ifdef CONFIG_PM
 static int txx9ndfmc_resume(struct platform_device *dev)
 {
 	if (platform_get_drvdata(dev))
 		txx9ndfmc_initialize(dev);
 	return 0;
 }
+#else
+#define txx9ndfmc_resume NULL
+#endif
 
 static struct platform_driver txx9ndfmc_driver = {
 	.probe		= txx9ndfmc_probe,
 	.remove		= txx9ndfmc_remove,
-	.resume		= pm_ptr(txx9ndfmc_resume),
+	.resume		= txx9ndfmc_resume,
 	.driver		= {
 		.name	= "txx9ndfmc",
 	},
