@@ -36,10 +36,10 @@ properties:
     maxItems: 2
 
   "#address-cells":
-    enum: [ 1, 2 ]
+    const: 2
 
   "#size-cells":
-    enum: [ 1, 2 ]
+    const: 2
 
   ranges: true
 

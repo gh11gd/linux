@@ -62,7 +62,7 @@ then:
     - '#clock-cells'
 else:
   properties:
-    clocks: false
+    clock: false
     clock-names: false
     '#clock-cells': false
 

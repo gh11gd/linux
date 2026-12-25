@@ -80,7 +80,7 @@ allOf:
         - resets
     else:
       properties:
-        "#interrupt-cells": false
+        "#interrupts-cells": false
         interrupt-controller: false
         resets: false
 

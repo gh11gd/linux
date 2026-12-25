@@ -110,15 +110,19 @@ allOf:
 
     then:
       properties:
-        clocks:
-          maxItems: 1
+        clock:
+          items:
+            minItems: 1
+            maxItems: 1
         clock-names:
           items:
             - const: venc_lt_sel
     else:
       properties:
-        clocks:
-          maxItems: 1
+        clock:
+          items:
+            minItems: 1
+            maxItems: 1
         clock-names:
           items:
             - const: venc_sel

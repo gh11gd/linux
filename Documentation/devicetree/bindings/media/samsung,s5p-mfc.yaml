@@ -174,7 +174,7 @@ allOf:
             - const: mfc
         iommus:
           maxItems: 2
-        iommu-names: false
+        iommus-names: false
 
 examples:
   - |

@@ -33,8 +33,6 @@ properties:
   label:
     enum:
       - adsp
-      - adsp1
-      - adsp2
       - mdsp
       - sdsp
       - cdsp
@@ -81,7 +79,7 @@ properties:
     const: 0
 
 patternProperties:
-  "(compute-)?cb@[0-9a-f]+$":
+  "(compute-)?cb@[0-9]*$":
     type: object
 
     description: >

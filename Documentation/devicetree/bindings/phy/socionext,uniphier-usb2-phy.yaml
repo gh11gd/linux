@@ -29,7 +29,7 @@ properties:
     const: 0
 
 patternProperties:
-  "^phy@[0-3]$":
+  "^phy@[0-9]+$":
     type: object
     additionalProperties: false
 

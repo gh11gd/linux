@@ -92,7 +92,7 @@ allOf:
     else:
       properties:
         nvmem-cells: false
-        nvmem-cell-names: false
+        mvmem-cel-names: false
         clocks:
           minItems: 4
         clock-names:

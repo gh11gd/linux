@@ -37,7 +37,7 @@ properties:
     maxItems: 1
 
 patternProperties:
-  ".*@[0-9a-f]+$":
+  ".*@[0-9]+$":
     type: object
     $ref: mc-peripheral-props.yaml#
     additionalProperties: true

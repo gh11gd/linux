@@ -30,7 +30,7 @@ properties:
     const: 0
 
 patternProperties:
-  "^pcie-phy@[0-9a-f]+$":
+  "^pcie-phy@[0-9]+$":
     type: object
     additionalProperties: false
     description: >
