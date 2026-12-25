@@ -1,9 +1,8 @@
 .. SPDX-License-Identifier: GPL-2.0
 
 .. include:: ../disclaimer-zh_TW.rst
-.. include:: ../unmaintained-zh_TW.rst
 
-:Original: Documentation/admin-guide/clearing-warn-once.rst
+:Translator: 胡皓文 Hu Haowen <2023002089@link.tyut.edu.cn>
 
 清除 WARN_ONCE
 --------------
