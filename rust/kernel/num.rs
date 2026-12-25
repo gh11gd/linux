@@ -20,7 +20,6 @@ mod private {
 }
 
 /// Describes core properties of integer types.
-// Sealed so that unsafe code can rely on the correctness of its implementations.
 pub trait Integer:
     private::Sealed
     + Sized

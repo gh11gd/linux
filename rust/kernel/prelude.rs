@@ -13,6 +13,12 @@
 
 #[doc(no_inline)]
 pub use core::{
+    mem::{
+        align_of,
+        align_of_val,
+        size_of,
+        size_of_val, //
+    },
     pin::Pin, //
 };
 
@@ -127,10 +133,3 @@ pub use super::{
 // `super::std_vendor` is hidden, which makes the macro inline for some reason.
 #[doc(no_inline)]
 pub use super::dbg;
-
-#[doc(inline)]
-pub use super::std_vendor::{
-    cold_path,
-    likely,
-    unlikely, //
-};

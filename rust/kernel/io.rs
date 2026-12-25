@@ -10,8 +10,6 @@ use core::{
     num::TryFromIntError, //
 };
 
-use macros::macro_export_scoped;
-
 use crate::{
     bindings,
     fmt,
@@ -1820,7 +1818,8 @@ where
 /// let reg: Mmio<'_, FIELD> = io_project!(whole, build: FIELD);
 /// # Ok::<(), Error>(()) }
 /// ```
-#[macro_export_scoped]
+#[macro_export]
+#[doc(hidden)]
 macro_rules! io_project {
     // Register projection
     ($io:expr, try: $ioloc:expr) => {{
@@ -1849,6 +1848,8 @@ macro_rules! io_project {
         unsafe { view.project_view(ptr) }
     }};
 }
+#[doc(inline)]
+pub use crate::io_project;
 
 /// Read from I/O memory.
 ///
@@ -1866,12 +1867,15 @@ macro_rules! io_project {
 /// let field: u32 = kernel::io::io_read!(mmio, [try: 2].field);
 /// # Ok::<(), Error>(()) }
 /// ```
-#[macro_export_scoped]
+#[macro_export]
+#[doc(hidden)]
 macro_rules! io_read {
     ($io:expr, $($proj:tt)*) => {
-        $crate::io::Io::read_val($crate::io::io_project!($io, $($proj)*))
+        $crate::io::Io::read_val($crate::io_project!($io, $($proj)*))
     };
 }
+#[doc(inline)]
+pub use crate::io_read;
 
 /// Writes to I/O memory.
 ///
@@ -1890,24 +1894,27 @@ macro_rules! io_read {
 /// kernel::io::io_write!(mmio, [try: 2].field, 10);
 /// # Ok::<(), Error>(()) }
 /// ```
-#[macro_export_scoped]
+#[macro_export]
+#[doc(hidden)]
 macro_rules! io_write {
     (@parse [$io:expr] [$($proj:tt)*] [, $val:expr]) => {
-        $crate::io::Io::write_val($crate::io::io_project!($io, $($proj)*), $val)
+        $crate::io::Io::write_val($crate::io_project!($io, $($proj)*), $val)
     };
     (@parse [$io:expr] [$($proj:tt)*] [.$field:tt $($rest:tt)*]) => {
-        $crate::io::io_write!(@parse [$io] [$($proj)* .$field] [$($rest)*])
+        $crate::io_write!(@parse [$io] [$($proj)* .$field] [$($rest)*])
     };
     (@parse [$io:expr] [$($proj:tt)*] [[$flavor:ident: $index:expr] $($rest:tt)*]) => {
-        $crate::io::io_write!(@parse [$io] [$($proj)* [$flavor: $index]] [$($rest)*])
+        $crate::io_write!(@parse [$io] [$($proj)* [$flavor: $index]] [$($rest)*])
     };
     (@parse [$io:expr] [] [try: $ioloc:expr, $($rest:tt)*]) => {
-        $crate::io::io_write!(@parse [$io] [try: $ioloc] [, $($rest)*])
+        $crate::io_write!(@parse [$io] [try: $ioloc] [, $($rest)*])
     };
     (@parse [$io:expr] [] [build: $ioloc:expr, $($rest:tt)*]) => {
-        $crate::io::io_write!(@parse [$io] [build: $ioloc] [, $($rest)*])
+        $crate::io_write!(@parse [$io] [build: $ioloc] [, $($rest)*])
     };
     ($io:expr, $($rest:tt)*) => {
-        $crate::io::io_write!(@parse [$io] [] [$($rest)*])
+        $crate::io_write!(@parse [$io] [] [$($rest)*])
     };
 }
+#[doc(inline)]
+pub use crate::io_write;
