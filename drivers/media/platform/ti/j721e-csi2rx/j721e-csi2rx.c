@@ -692,7 +692,8 @@ static int ti_csi2rx_drain_dma(struct ti_csi2rx_ctx *ctx)
 		goto out;
 	}
 
-	dmaengine_desc_set_callback(desc, ti_csi2rx_drain_callback, NULL, ctx);
+	desc->callback = ti_csi2rx_drain_callback;
+	desc->callback_param = ctx;
 
 	cookie = dmaengine_submit(desc);
 	ret = dma_submit_error(cookie);
@@ -781,7 +782,8 @@ static int ti_csi2rx_start_dma(struct ti_csi2rx_ctx *ctx,
 	if (!desc)
 		return -EIO;
 
-	dmaengine_desc_set_callback(desc, ti_csi2rx_dma_callback, NULL, buf);
+	desc->callback = ti_csi2rx_dma_callback;
+	desc->callback_param = buf;
 
 	cookie = dmaengine_submit(desc);
 	ret = dma_submit_error(cookie);

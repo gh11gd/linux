@@ -358,7 +358,8 @@ static void xvip_dma_buffer_queue(struct vb2_buffer *vb)
 		vb2_buffer_done(&buf->buf.vb2_buf, VB2_BUF_STATE_ERROR);
 		return;
 	}
-	dmaengine_desc_set_callback(desc, xvip_dma_complete, NULL, buf);
+	desc->callback = xvip_dma_complete;
+	desc->callback_param = buf;
 
 	spin_lock_irq(&dma->queued_lock);
 	list_add_tail(&buf->queue, &dma->queued_bufs);

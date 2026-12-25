@@ -20,8 +20,7 @@ MODULE_LICENSE("GPL");
 
 /* Maximum transfer size to use. The windows driver reads by chunks of
  * 0x2000 bytes, so do the same. Note: reading more seems to work
- * too.
- */
+ * too. */
 #define FPIX_MAX_TRANSFER 0x2000
 
 /* Structure to hold all of our device specific stuff */
@@ -34,8 +33,7 @@ struct usb_fpix {
 /* Delay after which claim the next frame. If the delay is too small,
  * the camera will return old frames. On the 4800Z, 20ms is bad, 25ms
  * will fail every 4 or 5 frames, but 30ms is perfect. On the A210,
- * 30ms is bad while 35ms is perfect.
- */
+ * 30ms is bad while 35ms is perfect. */
 #define NEXT_FRAME_DELAY 35
 
 /* These cameras only support 320x200. */
@@ -82,7 +80,7 @@ static void dostream(struct work_struct *work)
 	int ret = 0;
 	int len;
 
-	gspca_dbg(gspca_dev, D_STREAM, "%s started\n", __func__);
+	gspca_dbg(gspca_dev, D_STREAM, "dostream started\n");
 
 	/* loop reading a frame */
 again:
@@ -114,8 +112,7 @@ again:
 					&len, FPIX_TIMEOUT);
 			if (ret < 0) {
 				/* Most of the time we get a timeout
-				 * error. Just restart.
-				 */
+				 * error. Just restart. */
 				goto again;
 			}
 #ifdef CONFIG_PM
@@ -133,8 +130,7 @@ again:
 				 * frame. Sometimes the jpeg is not complete,
 				 * but there's nothing we can do. We also end
 				 * here if the jpeg ends right at the end
-				 * of the frame.
-				 */
+				 * of the frame. */
 				gspca_frame_add(gspca_dev, LAST_PACKET,
 						data, len);
 				break;
@@ -150,13 +146,12 @@ again:
 
 		/* We must wait before trying reading the next
 		 * frame. If we don't, or if the delay is too short,
-		 * the camera will disconnect.
-		 */
+		 * the camera will disconnect. */
 		msleep(NEXT_FRAME_DELAY);
 	}
 
 out:
-	gspca_dbg(gspca_dev, D_STREAM, "%s stopped\n", __func__);
+	gspca_dbg(gspca_dev, D_STREAM, "dostream stopped\n");
 }
 
 /* this function is called at probe time */
@@ -196,8 +191,7 @@ static int sd_start(struct gspca_dev *gspca_dev)
 	}
 
 	/* Read the result of the command. Ignore the result, for it
-	 * varies with the device.
-	 */
+	 * varies with the device. */
 	ret = usb_bulk_msg(gspca_dev->dev,
 			gspca_dev->urb[0]->pipe,
 			gspca_dev->urb[0]->transfer_buffer,
@@ -223,9 +217,9 @@ static int sd_start(struct gspca_dev *gspca_dev)
 	return 0;
 }
 
-/* called before destroy_urbs(): the worker must not outlive urb[0] */
+/* called on streamoff with alt==0 and on disconnect */
 /* the usb_lock is held at entry - restore on exit */
-static void sd_stopN(struct gspca_dev *gspca_dev)
+static void sd_stop0(struct gspca_dev *gspca_dev)
 {
 	struct usb_fpix *dev = (struct usb_fpix *) gspca_dev;
 
@@ -233,17 +227,6 @@ static void sd_stopN(struct gspca_dev *gspca_dev)
 	mutex_unlock(&gspca_dev->usb_lock);
 	flush_work(&dev->work_struct);
 	mutex_lock(&gspca_dev->usb_lock);
-}
-
-/* gspca_disconnect() frees the URBs without calling any subdriver callback */
-static void sd_disconnect(struct usb_interface *intf)
-{
-	struct usb_fpix *dev = usb_get_intfdata(intf);
-
-	/* let the worker see the device go away, then wait for it */
-	dev->gspca_dev.present = false;
-	flush_work(&dev->work_struct);
-	gspca_disconnect(intf);
 }
 
 /* Table of supported USB devices */
@@ -282,7 +265,7 @@ static const struct sd_desc sd_desc = {
 	.config = sd_config,
 	.init   = sd_init,
 	.start  = sd_start,
-	.stopN  = sd_stopN,
+	.stop0  = sd_stop0,
 };
 
 /* -- device connect -- */
@@ -299,7 +282,7 @@ static struct usb_driver sd_driver = {
 	.name       = MODULE_NAME,
 	.id_table   = device_table,
 	.probe      = sd_probe,
-	.disconnect = sd_disconnect,
+	.disconnect = gspca_disconnect,
 #ifdef CONFIG_PM
 	.suspend = gspca_suspend,
 	.resume  = gspca_resume,

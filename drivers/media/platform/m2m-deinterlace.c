@@ -336,7 +336,8 @@ static void deinterlace_issue_dma(struct deinterlace_ctx *ctx, int op,
 	}
 
 	if (do_callback) {
-		dmaengine_desc_set_callback(tx, dma_callback, NULL, ctx);
+		tx->callback = dma_callback;
+		tx->callback_param = ctx;
 	}
 
 	ctx->cookie = dmaengine_submit(tx);
@@ -924,7 +925,7 @@ static int deinterlace_probe(struct platform_device *pdev)
 	if (!pcdev->dma_chan)
 		return -ENODEV;
 
-	if (!dmaengine_has_cap(pcdev->dma_chan, DMA_INTERLEAVE)) {
+	if (!dma_has_cap(DMA_INTERLEAVE, pcdev->dma_chan->device->cap_mask)) {
 		dev_err(&pdev->dev, "DMA does not support INTERLEAVE\n");
 		ret = -ENODEV;
 		goto rel_dma;

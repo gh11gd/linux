@@ -14,10 +14,12 @@ description:
 
 properties:
   compatible:
-    enum:
-      - nxp,imx8mq-vpu-g1
-      - nxp,imx8mq-vpu-g2
-      - nxp,imx8mm-vpu-g1
+    oneOf:
+      - const: nxp,imx8mq-vpu
+        deprecated: true
+      - const: nxp,imx8mq-vpu-g1
+      - const: nxp,imx8mq-vpu-g2
+      - const: nxp,imx8mm-vpu-g1
 
   reg:
     maxItems: 1

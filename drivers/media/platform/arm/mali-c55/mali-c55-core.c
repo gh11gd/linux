@@ -13,7 +13,6 @@
 #include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <linux/ioport.h>
-#include <linux/lockdep.h>
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
@@ -71,17 +70,10 @@ static const char * const mali_c55_clk_names[MALI_C55_NUM_CLKS] = {
 	"hclk",
 };
 
-/*
- * The reset bulk API asserts the resets in array order and deasserts them in
- * reverse order. The video core reset (vresetn) must be asserted last, after
- * the register (hresetn) and AXI (aresetn) interface resets. Otherwise the
- * ISP can be left in a state where the first register access after the next
- * power-on stalls the bus.
- */
 static const char * const mali_c55_reset_names[MALI_C55_NUM_RESETS] = {
-	"hresetn",
-	"aresetn",
 	"vresetn",
+	"aresetn",
+	"hresetn",
 };
 
 /*
@@ -518,8 +510,6 @@ bool mali_c55_pipeline_ready(struct mali_c55 *mali_c55)
 	struct mali_c55_params *params = &mali_c55->params;
 	struct mali_c55_stats *stats = &mali_c55->stats;
 
-	lockdep_assert_held(&mali_c55->isp.capture_lock);
-
 	/* Only wait for queues connected through enabled media links. */
 	return (!media_pad_remote_pad_first(&fr->pad) ||
 		vb2_start_streaming_called(&fr->queue)) &&
@@ -587,7 +577,6 @@ static irqreturn_t mali_c55_isr(int irq, void *context)
 	for_each_set_bit(i, &interrupt_status, MALI_C55_NUM_IRQ_BITS) {
 		switch (i) {
 		case MALI_C55_IRQ_ISP_START:
-			mali_c55->isp.frame_sequence++;
 			mali_c55_isp_queue_event_sof(mali_c55);
 
 			mali_c55_set_next_buffer(&mali_c55->cap_devs[MALI_C55_CAP_DEV_FR]);
@@ -691,7 +680,8 @@ static int __maybe_unused mali_c55_runtime_suspend(struct device *dev)
 {
 	struct mali_c55 *mali_c55 = dev_get_drvdata(dev);
 
-	disable_irq(mali_c55->irqnum);
+	if (irq_has_action(mali_c55->irqnum))
+		free_irq(mali_c55->irqnum, dev);
 	__mali_c55_power_off(mali_c55);
 
 	return 0;
@@ -765,9 +755,20 @@ static int __maybe_unused mali_c55_runtime_resume(struct device *dev)
 	if (ret)
 		return ret;
 
-	enable_irq(mali_c55->irqnum);
+	/*
+	 * The driver needs to transfer large amounts of register settings to
+	 * the ISP each frame, using either a DMA transfer or memcpy. We use a
+	 * threaded IRQ to avoid disabling interrupts the entire time that's
+	 * happening.
+	 */
+	ret = request_threaded_irq(mali_c55->irqnum, NULL, mali_c55_isr,
+				   IRQF_ONESHOT, dev_driver_string(dev), dev);
+	if (ret) {
+		__mali_c55_power_off(mali_c55);
+		dev_err(dev, "failed to request irq\n");
+	}
 
-	return 0;
+	return ret;
 }
 
 static const struct dev_pm_ops mali_c55_pm_ops = {
@@ -832,17 +833,13 @@ static int mali_c55_probe(struct platform_device *pdev)
 	pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
 	pm_runtime_use_autosuspend(&pdev->dev);
 	pm_runtime_set_active(&pdev->dev);
-
-	/*
-	 * Media registration exposes video nodes before the IRQ is installed.
-	 * Keep the ISP active so runtime PM cannot touch the IRQ yet.
-	 */
-	pm_runtime_get_noresume(dev);
 	pm_runtime_enable(&pdev->dev);
 
 	ret = mali_c55_media_frameworks_init(mali_c55);
 	if (ret)
 		goto err_pm_runtime_disable;
+
+	pm_runtime_idle(&pdev->dev);
 
 	mali_c55->irqnum = platform_get_irq(pdev, 0);
 	if (mali_c55->irqnum < 0) {
@@ -850,23 +847,13 @@ static int mali_c55_probe(struct platform_device *pdev)
 		goto err_deinit_media_frameworks;
 	}
 
-	ret = request_threaded_irq(mali_c55->irqnum, NULL, mali_c55_isr,
-				   IRQF_ONESHOT, dev_driver_string(dev), dev);
-	if (ret) {
-		dev_err(dev, "failed to request irq\n");
-		goto err_deinit_media_frameworks;
-	}
-
-	pm_runtime_put_autosuspend(dev);
-
 	return 0;
 
 err_deinit_media_frameworks:
 	mali_c55_media_frameworks_deinit(mali_c55);
 err_pm_runtime_disable:
-	pm_runtime_disable(&pdev->dev);
-	pm_runtime_put_noidle(dev);
 	pm_runtime_set_suspended(&pdev->dev);
+	pm_runtime_disable(&pdev->dev);
 	kfree(mali_c55->context.registers);
 err_power_off:
 	__mali_c55_power_off(mali_c55);
@@ -877,15 +864,12 @@ static void mali_c55_remove(struct platform_device *pdev)
 {
 	struct mali_c55 *mali_c55 = platform_get_drvdata(pdev);
 
-	pm_runtime_disable(&pdev->dev);
-	free_irq(mali_c55->irqnum, &pdev->dev);
-
-	/* Unregistering an active capture queue can still access the ISP. */
 	mali_c55_media_frameworks_deinit(mali_c55);
-	if (!pm_runtime_status_suspended(&pdev->dev)) {
+	if (!pm_runtime_suspended(&pdev->dev)) {
 		__mali_c55_power_off(mali_c55);
 		pm_runtime_set_suspended(&pdev->dev);
 	}
+	pm_runtime_disable(&pdev->dev);
 	kfree(mali_c55->context.registers);
 }
 

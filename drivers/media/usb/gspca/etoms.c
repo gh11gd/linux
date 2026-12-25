@@ -660,36 +660,23 @@ static void sd_pkt_scan(struct gspca_dev *gspca_dev,
 			int len)			/* iso packet length */
 {
 	int seqframe;
-	int datalen;
 
-	if (len < 2)			/* need the 2-byte packet header */
-		return;
 	seqframe = data[0] & 0x3f;
-	datalen = (int)(((data[0] & 0xc0) << 2) | data[1]);
+	len = (int) (((data[0] & 0xc0) << 2) | data[1]);
 	if (seqframe == 0x3f) {
 		gspca_dbg(gspca_dev, D_FRAM,
-			  "header packet found datalength %d !!\n", datalen);
-		if (len < 30)
-			return;
+			  "header packet found datalength %d !!\n", len);
 		gspca_dbg(gspca_dev, D_FRAM, "G %d R %d G %d B %d",
 			  data[2], data[3], data[4], data[5]);
 		data += 30;
-		len -= 30;
-		/* the chip-provided length must not exceed the packet */
-		if (datalen > len)
-			datalen = len;
+		/* don't change datalength as the chips provided it */
 		gspca_frame_add(gspca_dev, LAST_PACKET, NULL, 0);
-		gspca_frame_add(gspca_dev, FIRST_PACKET, data, datalen);
+		gspca_frame_add(gspca_dev, FIRST_PACKET, data, len);
 		return;
 	}
-	if (datalen) {
-		if (len < 8)
-			return;
+	if (len) {
 		data += 8;
-		len -= 8;
-		if (datalen > len)
-			datalen = len;
-		gspca_frame_add(gspca_dev, INTER_PACKET, data, datalen);
+		gspca_frame_add(gspca_dev, INTER_PACKET, data, len);
 	} else {			/* Drop Packet */
 		gspca_dev->last_packet_type = DISCARD_PACKET;
 	}

@@ -395,23 +395,13 @@ static int rkcif_stream_enum_formats(struct file *file, void *priv,
 				     struct v4l2_fmtdesc *f)
 {
 	struct rkcif_stream *stream = video_drvdata(file);
-	const struct rkcif_output_fmt *fmt;
-	unsigned int i, n = 0;
 
-	for (i = 0; i < stream->out_fmts_num; i++) {
-		fmt = &stream->out_fmts[i];
+	if (f->index >= stream->out_fmts_num)
+		return -EINVAL;
 
-		if (f->mbus_code && fmt->mbus_code &&
-		    fmt->mbus_code != f->mbus_code)
-			continue;
+	f->pixelformat = stream->out_fmts[f->index].fourcc;
 
-		if (n++ == f->index) {
-			f->pixelformat = fmt->fourcc;
-			return 0;
-		}
-	}
-
-	return -EINVAL;
+	return 0;
 }
 
 static int rkcif_stream_enum_framesizes(struct file *file, void *fh,

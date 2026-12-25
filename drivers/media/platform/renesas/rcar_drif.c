@@ -610,7 +610,8 @@ static int rcar_drif_qbuf(struct rcar_drif *ch)
 	}
 
 	/* Submit descriptor */
-	dmaengine_desc_set_callback(rxd, rcar_drif_dma_complete, NULL, ch);
+	rxd->callback = rcar_drif_dma_complete;
+	rxd->callback_param = ch;
 	cookie = dmaengine_submit(rxd);
 	if (dma_submit_error(cookie)) {
 		rdrif_err(sdr, "ch%u: dma submit failed\n", ch->num);

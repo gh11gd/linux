@@ -2372,8 +2372,8 @@ static DEFINE_RUNTIME_DEV_PM_OPS(ov08x40_pm_ops, ov08x40_power_off,
 
 #ifdef CONFIG_ACPI
 static const struct acpi_device_id ov08x40_acpi_ids[] = {
-	{ .id = "OVTI08F4" },
-	{ }
+	{"OVTI08F4"},
+	{ /* sentinel */ }
 };
 
 MODULE_DEVICE_TABLE(acpi, ov08x40_acpi_ids);

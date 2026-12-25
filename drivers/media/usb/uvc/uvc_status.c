@@ -169,7 +169,6 @@ static bool uvc_event_control(struct urb *urb,
 	struct uvc_device *dev = urb->context;
 	struct uvc_video_chain *chain;
 	struct uvc_control *ctrl;
-	size_t ctrl_len;
 
 	if (len < 6 || status->bEvent != 0 ||
 	    status->control.bAttribute >= ARRAY_SIZE(attrs)) {
@@ -188,10 +187,8 @@ static bool uvc_event_control(struct urb *urb,
 
 	switch (status->control.bAttribute) {
 	case UVC_CTRL_VALUE_CHANGE:
-		ctrl_len = len - offsetof(struct uvc_status, control.bValue);
 		return uvc_ctrl_status_event_async(urb, chain, ctrl,
-						   status->control.bValue,
-						   ctrl_len);
+						   status->control.bValue);
 
 	case UVC_CTRL_INFO_CHANGE:
 	case UVC_CTRL_FAILURE_CHANGE:
@@ -260,18 +257,13 @@ int uvc_status_init(struct uvc_device *dev)
 	struct usb_host_endpoint *ep = dev->int_ep;
 	unsigned int pipe;
 	int interval;
-	size_t size;
 
 	mutex_init(&dev->status_lock);
 
 	if (ep == NULL)
 		return 0;
 
-	size = usb_endpoint_maxp(&ep->desc);
-	if (!size)
-		return -EINVAL;
-
-	dev->status = kzalloc(size, GFP_KERNEL);
+	dev->status = kzalloc_obj(*dev->status);
 	if (!dev->status)
 		return -ENOMEM;
 
@@ -294,7 +286,7 @@ int uvc_status_init(struct uvc_device *dev)
 		interval = fls(interval) - 1;
 
 	usb_fill_int_urb(dev->int_urb, dev->udev, pipe,
-		dev->status, size, uvc_status_complete,
+		dev->status, sizeof(*dev->status), uvc_status_complete,
 		dev, interval);
 
 	uvc_input_init(dev);
@@ -368,7 +360,7 @@ static void uvc_status_stop(struct uvc_device *dev)
 	 * process it synchronously.
 	 */
 	if (cancel_work_sync(&w->work))
-		uvc_ctrl_status_event(w->chain, w->ctrl, w->data, w->size);
+		uvc_ctrl_status_event(w->chain, w->ctrl, w->data);
 
 	/* Kill the urb. */
 	usb_kill_urb(dev->int_urb);
@@ -380,7 +372,7 @@ static void uvc_status_stop(struct uvc_device *dev)
 	 * uvc_status_start() call.
 	 */
 	if (cancel_work_sync(&w->work))
-		uvc_ctrl_status_event(w->chain, w->ctrl, w->data, w->size);
+		uvc_ctrl_status_event(w->chain, w->ctrl, w->data);
 }
 
 int uvc_status_resume(struct uvc_device *dev)

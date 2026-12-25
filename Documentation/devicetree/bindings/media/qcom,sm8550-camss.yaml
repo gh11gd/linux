@@ -17,8 +17,7 @@ properties:
     const: qcom,sm8550-camss
 
   reg:
-    minItems: 19
-    maxItems: 22
+    maxItems: 19
 
   reg-names:
     items:
@@ -41,10 +40,6 @@ properties:
       - const: vfe2
       - const: vfe_lite0
       - const: vfe_lite1
-      - const: csitpg0
-      - const: csitpg1
-      - const: csitpg2
-    minItems: 19
 
   clocks:
     maxItems: 36
@@ -429,10 +424,7 @@ examples:
                   <0 0x0ac71000 0 0xf000>,
                   <0 0x0ac80000 0 0xf000>,
                   <0 0x0accb000 0 0x1800>,
-                  <0 0x0accf000 0 0x1800>,
-                  <0 0x0acf6000 0 0x400>,
-                  <0 0x0acf7000 0 0x400>,
-                  <0 0x0acf8000 0 0x400>;
+                  <0 0x0accf000 0 0x1800>;
             reg-names = "csid0",
                         "csid1",
                         "csid2",
@@ -451,10 +443,7 @@ examples:
                         "vfe1",
                         "vfe2",
                         "vfe_lite0",
-                        "vfe_lite1",
-                        "csitpg0",
-                        "csitpg1",
-                        "csitpg2";
+                        "vfe_lite1";
 
             clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
                      <&camcc CAM_CC_CPAS_AHB_CLK>,

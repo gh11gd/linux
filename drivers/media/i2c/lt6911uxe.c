@@ -687,8 +687,8 @@ v4l2_ctrl_handler_free:
 }
 
 static const struct acpi_device_id lt6911uxe_acpi_ids[] = {
-	{ .id = "INTC10C5" },
-	{ }
+	{ "INTC10C5" },
+	{}
 };
 MODULE_DEVICE_TABLE(acpi, lt6911uxe_acpi_ids);
 

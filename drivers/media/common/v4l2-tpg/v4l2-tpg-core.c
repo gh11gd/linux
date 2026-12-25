@@ -2417,39 +2417,33 @@ tpg_fill_plane_extras(const struct tpg_data *tpg,
 	}
 	if (tpg->insert_sav) {
 		unsigned offset = tpg_hdiv(tpg, p, tpg->compose.width / 3);
+		u8 *p = vbuf + offset;
 		unsigned vact = 0, hact = 0;
 
-		if (offset + 4 <= img_width) {
-			u8 *p = vbuf + offset;
-
-			p[0] = 0xff;
-			p[1] = 0;
-			p[2] = 0;
-			p[3] = 0x80 | (params->sav_eav_f << 6) |
-				(vact << 5) | (hact << 4) |
-				((hact ^ vact) << 3) |
-				((hact ^ params->sav_eav_f) << 2) |
-				((params->sav_eav_f ^ vact) << 1) |
-				(hact ^ vact ^ params->sav_eav_f);
-		}
+		p[0] = 0xff;
+		p[1] = 0;
+		p[2] = 0;
+		p[3] = 0x80 | (params->sav_eav_f << 6) |
+			(vact << 5) | (hact << 4) |
+			((hact ^ vact) << 3) |
+			((hact ^ params->sav_eav_f) << 2) |
+			((params->sav_eav_f ^ vact) << 1) |
+			(hact ^ vact ^ params->sav_eav_f);
 	}
 	if (tpg->insert_eav) {
 		unsigned offset = tpg_hdiv(tpg, p, tpg->compose.width * 2 / 3);
+		u8 *p = vbuf + offset;
 		unsigned vact = 0, hact = 1;
 
-		if (offset + 4 <= img_width) {
-			u8 *p = vbuf + offset;
-
-			p[0] = 0xff;
-			p[1] = 0;
-			p[2] = 0;
-			p[3] = 0x80 | (params->sav_eav_f << 6) |
-				(vact << 5) | (hact << 4) |
-				((hact ^ vact) << 3) |
-				((hact ^ params->sav_eav_f) << 2) |
-				((params->sav_eav_f ^ vact) << 1) |
-				(hact ^ vact ^ params->sav_eav_f);
-		}
+		p[0] = 0xff;
+		p[1] = 0;
+		p[2] = 0;
+		p[3] = 0x80 | (params->sav_eav_f << 6) |
+			(vact << 5) | (hact << 4) |
+			((hact ^ vact) << 3) |
+			((hact ^ params->sav_eav_f) << 2) |
+			((params->sav_eav_f ^ vact) << 1) |
+			(hact ^ vact ^ params->sav_eav_f);
 	}
 	if (tpg->insert_hdmi_video_guard_band) {
 		unsigned int i;
