@@ -531,7 +531,8 @@ static bool rcar_i2c_dma(struct rcar_i2c_priv *priv)
 		return false;
 	}
 
-	dmaengine_desc_set_callback(txdesc, rcar_i2c_dma_callback, NULL, priv);
+	txdesc->callback = rcar_i2c_dma_callback;
+	txdesc->callback_param = priv;
 
 	cookie = dmaengine_submit(txdesc);
 	if (dma_submit_error(cookie)) {

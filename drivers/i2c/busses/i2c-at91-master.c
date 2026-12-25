@@ -27,7 +27,6 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/string_choices.h>
-#include <linux/units.h>
 
 #include "i2c-at91.h"
 
@@ -94,7 +93,7 @@ static void at91_calc_twi_clock(struct at91_twi_dev *dev)
 		 * hold.
 		 */
 		hold = DIV_ROUND_UP(t->sda_hold_ns
-				    * (clk_get_rate(dev->clk) / HZ_PER_KHZ), 1000000);
+				    * (clk_get_rate(dev->clk) / 1000), 1000000);
 		hold -= 3;
 		if (hold < 0)
 			hold = 0;
@@ -112,7 +111,7 @@ static void at91_calc_twi_clock(struct at91_twi_dev *dev)
 		 * peripheral clocks
 		 */
 		filter_width = DIV_ROUND_UP(t->digital_filter_width_ns
-					    * (clk_get_rate(dev->clk) / HZ_PER_KHZ), 1000000);
+				* (clk_get_rate(dev->clk) / 1000), 1000000);
 		if (filter_width > AT91_TWI_FILTR_THRES_MAX) {
 			dev_warn(dev->dev,
 				"Filter threshold set to its maximum value (%d instead of %d)\n",
@@ -257,7 +256,8 @@ static void at91_twi_write_data_dma(struct at91_twi_dev *dev)
 		goto error;
 	}
 
-	dmaengine_desc_set_callback(txdesc, at91_twi_write_data_dma_callback, NULL, dev);
+	txdesc->callback = at91_twi_write_data_dma_callback;
+	txdesc->callback_param = dev;
 
 	dma->xfer_in_progress = true;
 	dmaengine_submit(txdesc);
@@ -374,7 +374,8 @@ static void at91_twi_read_data_dma(struct at91_twi_dev *dev)
 		goto error;
 	}
 
-	dmaengine_desc_set_callback(rxdesc, at91_twi_read_data_dma_callback, NULL, dev);
+	rxdesc->callback = at91_twi_read_data_dma_callback;
+	rxdesc->callback_param = dev;
 
 	dma->xfer_in_progress = true;
 	dmaengine_submit(rxdesc);

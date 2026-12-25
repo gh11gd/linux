@@ -79,9 +79,6 @@
 #define I2C_MCR_STOP		BIT(14)		/* Stop condition */
 #define I2C_MCR_LENGTH		GENMASK(25, 15)	/* Transaction length */
 
-/* Controller hardware limitation of the message length */
-#define I2C_MAX_MSG_LENGTH	(I2C_MCR_LENGTH >> 15)
-
 /* Status register (SR) */
 #define I2C_SR_OP		GENMASK(1, 0)	/* Operation */
 #define I2C_SR_STATUS		GENMASK(3, 2)	/* controller status */
@@ -173,7 +170,7 @@ enum i2c_operating_mode {
 struct i2c_nmk_client {
 	unsigned short		slave_adr;
 	unsigned long		count;
-	u8			*buffer;
+	unsigned char		*buffer;
 	unsigned long		xfer_bytes;
 	enum i2c_operation	operation;
 };
@@ -190,13 +187,13 @@ struct i2c_nmk_client {
  * @clk_freq: clock frequency for the operation mode
  * @tft: Tx FIFO Threshold in bytes
  * @rft: Rx FIFO Threshold in bytes
- * @xfer_done: xfer done boolean.
- * @has_32b_bus: controller is on a bus that only supports 32-bit accesses.
  * @timeout_usecs: Slave response timeout
  * @sm: speed mode
  * @stop: stop condition.
  * @xfer_wq: xfer done wait queue.
+ * @xfer_done: xfer done boolean.
  * @result: controller propogated result.
+ * @has_32b_bus: controller is on a bus that only supports 32-bit accesses.
  */
 struct nmk_i2c_dev {
 	struct i2c_vendor_data		*vendor;
@@ -207,15 +204,15 @@ struct nmk_i2c_dev {
 	struct clk			*clk;
 	struct i2c_nmk_client		cli;
 	u32				clk_freq;
-	u8				tft;
-	u8				rft;
-	bool				xfer_done;
-	bool				has_32b_bus;
+	unsigned char			tft;
+	unsigned char			rft;
 	u32				timeout_usecs;
 	enum i2c_freq_mode		sm;
 	int				stop;
 	struct wait_queue_head		xfer_wq;
+	bool				xfer_done;
 	int				result;
+	bool				has_32b_bus;
 };
 
 /* controller's abort causes */
@@ -227,18 +224,6 @@ static const char *abort_causes[] = {
 	"slave restarts",
 	"slave reset",
 	"overflow, maxsize is 2047 bytes",
-};
-
-/* Linux fault codes for controller abort causes */
-static int fault_codes[] = {
-	ENXIO,
-	EIO,
-	EIO,
-	EAGAIN,
-	EIO,
-	EIO,
-	EOVERFLOW,
-	EIO
 };
 
 static inline void i2c_set_bit(void __iomem *reg, u32 mask)
@@ -278,8 +263,9 @@ static inline void nmk_i2c_writeb(const struct nmk_i2c_dev *priv, u32 val,
  */
 static int flush_i2c_fifo(struct nmk_i2c_dev *priv)
 {
-#define FIFO_FLUSH_TIMEOUT_US 100
-	u32 reg, err;
+#define LOOP_ATTEMPTS 10
+	ktime_t timeout;
+	int i;
 
 	/*
 	 * flush the transmit and receive FIFO. The flushing
@@ -290,16 +276,21 @@ static int flush_i2c_fifo(struct nmk_i2c_dev *priv)
 	 */
 	writel((I2C_CR_FTX | I2C_CR_FRX), priv->virtbase + I2C_CR);
 
-	/* This may execute in interrupt handler, so use read_poll_timeout_atomic() */
-	err = read_poll_timeout_atomic(readl, reg, (reg & (I2C_CR_FTX | I2C_CR_FRX)) == 0,
-				       1, FIFO_FLUSH_TIMEOUT_US, 0, priv->virtbase + I2C_CR);
+	for (i = 0; i < LOOP_ATTEMPTS; i++) {
+		timeout = ktime_add_us(ktime_get(), priv->timeout_usecs);
 
-	if (err)
-		dev_err(&priv->adev->dev,
-			"flushing operation timed out giving up after %d microseconds",
-			FIFO_FLUSH_TIMEOUT_US);
+		while (ktime_after(timeout, ktime_get())) {
+			if ((readl(priv->virtbase + I2C_CR) &
+				(I2C_CR_FTX | I2C_CR_FRX)) == 0)
+				return 0;
+		}
+	}
 
-	return err;
+	dev_err(&priv->adev->dev,
+		"flushing operation timed out giving up after %d attempts",
+		LOOP_ATTEMPTS);
+
+	return -ETIMEDOUT;
 }
 
 /**
@@ -499,11 +490,6 @@ static bool nmk_i2c_wait_xfer_done(struct nmk_i2c_dev *priv)
 		wait_event_timeout(priv->xfer_wq, priv->xfer_done, timeout);
 	}
 
-	/* Disable interrupts and wait for pending interrupts */
-	disable_all_interrupts(priv);
-	clear_all_interrupts(priv);
-	synchronize_irq(priv->irq);
-
 	return priv->xfer_done;
 }
 
@@ -629,7 +615,7 @@ static int write_i2c(struct nmk_i2c_dev *priv, u16 flags)
 
 	if (!xfer_done) {
 		/* Controller timed out */
-		dev_dbg(&priv->adev->dev, "write to slave 0x%x timed out\n",
+		dev_err(&priv->adev->dev, "write to slave 0x%x timed out\n",
 			priv->cli.slave_adr);
 		status = -ETIMEDOUT;
 	}
@@ -663,12 +649,10 @@ static int nmk_i2c_xfer_one(struct nmk_i2c_dev *priv, u16 flags)
 		i2c_sr = readl(priv->virtbase + I2C_SR);
 		if (FIELD_GET(I2C_SR_STATUS, i2c_sr) == I2C_ABORT) {
 			cause = FIELD_GET(I2C_SR_CAUSE, i2c_sr);
-			dev_dbg(&priv->adev->dev, "%s\n",
+			dev_err(&priv->adev->dev, "%s\n",
 				cause >= ARRAY_SIZE(abort_causes) ?
 				"unknown reason" :
 				abort_causes[cause]);
-			priv->result = -fault_codes[cause];
-			status = priv->result;
 		}
 
 		init_hw(priv);
@@ -729,25 +713,30 @@ static int nmk_i2c_xfer_one(struct nmk_i2c_dev *priv, u16 flags)
 static int nmk_i2c_xfer(struct i2c_adapter *i2c_adap,
 		struct i2c_msg msgs[], int num_msgs)
 {
-	int status, i;
+	int status = 0;
+	int i;
 	struct nmk_i2c_dev *priv = i2c_get_adapdata(i2c_adap);
+	int j;
 
-	status = pm_runtime_resume_and_get(&priv->adev->dev);
-	if (status)
-		return status;
+	pm_runtime_get_sync(&priv->adev->dev);
 
-	/* setup the i2c controller */
-	setup_i2c_controller(priv);
+	/* Attempt three times to send the message queue */
+	for (j = 0; j < 3; j++) {
+		/* setup the i2c controller */
+		setup_i2c_controller(priv);
 
-	for (i = 0; i < num_msgs; i++) {
-		priv->cli.slave_adr	= msgs[i].addr;
-		priv->cli.buffer		= msgs[i].buf;
-		priv->cli.count		= msgs[i].len;
-		priv->stop = (i < (num_msgs - 1)) ? 0 : 1;
-		priv->result = 0;
+		for (i = 0; i < num_msgs; i++) {
+			priv->cli.slave_adr	= msgs[i].addr;
+			priv->cli.buffer		= msgs[i].buf;
+			priv->cli.count		= msgs[i].len;
+			priv->stop = (i < (num_msgs - 1)) ? 0 : 1;
+			priv->result = 0;
 
-		status = nmk_i2c_xfer_one(priv, msgs[i].flags);
-		if (status != 0)
+			status = nmk_i2c_xfer_one(priv, msgs[i].flags);
+			if (status != 0)
+				break;
+		}
+		if (status == 0)
 			break;
 	}
 
@@ -882,7 +871,7 @@ static irqreturn_t i2c_irq_handler(int irq, void *arg)
 
 	/* Master Arbitration lost interrupt */
 	case I2C_IT_MAL:
-		priv->result = -EAGAIN;
+		priv->result = -EIO;
 		init_hw(priv);
 
 		i2c_set_bit(priv->virtbase + I2C_ICR, I2C_IT_MAL);
@@ -1090,12 +1079,6 @@ static const struct of_device_id nmk_i2c_eyeq_match_table[] = {
 	{ /* sentinel */ }
 };
 
-static const struct i2c_adapter_quirks nmk_i2c_quirks = {
-	.flags = I2C_AQ_NO_ZERO_LEN_READ,
-	.max_read_len  = I2C_MAX_MSG_LENGTH,
-	.max_write_len = I2C_MAX_MSG_LENGTH,
-};
-
 static int nmk_i2c_probe(struct amba_device *adev, const struct amba_id *id)
 {
 	struct i2c_vendor_data *vendor = id->data;
@@ -1170,7 +1153,6 @@ static int nmk_i2c_probe(struct amba_device *adev, const struct amba_id *id)
 	adap->class = I2C_CLASS_DEPRECATED;
 	adap->algo = &nmk_i2c_algo;
 	adap->timeout = usecs_to_jiffies(priv->timeout_usecs);
-	adap->quirks = &nmk_i2c_quirks;
 	snprintf(adap->name, sizeof(adap->name),
 		 "Nomadik I2C at %pR", &adev->res);
 

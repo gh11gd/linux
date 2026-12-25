@@ -28,7 +28,6 @@
 #include <linux/list.h>
 #include <linux/module.h>
 #include <linux/notifier.h>
-#include <linux/rwsem.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 
@@ -42,16 +41,9 @@
  */
 struct i2c_dev {
 	struct list_head list;
-	struct rw_semaphore rwsem;
 	struct i2c_adapter *adap;
 	struct device dev;
 	struct cdev cdev;
-};
-#define to_i2c_dev(d) container_of((d), struct i2c_dev, dev)
-
-struct i2c_dev_data {
-	struct i2c_dev *i2c_dev;
-	struct i2c_client client;
 };
 
 #define I2C_MINORS	(MINORMASK + 1)
@@ -73,11 +65,43 @@ found:
 	return i2c_dev;
 }
 
+static struct i2c_dev *get_free_i2c_dev(struct i2c_adapter *adap)
+{
+	struct i2c_dev *i2c_dev;
+
+	if (adap->nr >= I2C_MINORS) {
+		pr_err("Out of device minors (%d)\n", adap->nr);
+		return ERR_PTR(-ENODEV);
+	}
+
+	i2c_dev = kzalloc_obj(*i2c_dev);
+	if (!i2c_dev)
+		return ERR_PTR(-ENOMEM);
+	i2c_dev->adap = adap;
+
+	spin_lock(&i2c_dev_list_lock);
+	list_add_tail(&i2c_dev->list, &i2c_dev_list);
+	spin_unlock(&i2c_dev_list_lock);
+	return i2c_dev;
+}
+
+static void put_i2c_dev(struct i2c_dev *i2c_dev, bool del_cdev)
+{
+	spin_lock(&i2c_dev_list_lock);
+	list_del(&i2c_dev->list);
+	spin_unlock(&i2c_dev_list_lock);
+	if (del_cdev)
+		cdev_device_del(&i2c_dev->cdev, &i2c_dev->dev);
+	put_device(&i2c_dev->dev);
+}
+
 static ssize_t name_show(struct device *dev,
 			 struct device_attribute *attr, char *buf)
 {
-	struct i2c_dev *i2c_dev = to_i2c_dev(dev);
+	struct i2c_dev *i2c_dev = i2c_dev_get_by_minor(MINOR(dev->devt));
 
+	if (!i2c_dev)
+		return -ENODEV;
 	return sysfs_emit(buf, "%s\n", i2c_dev->adap->name);
 }
 static DEVICE_ATTR_RO(name);
@@ -110,16 +134,10 @@ ATTRIBUTE_GROUPS(i2c);
 static ssize_t i2cdev_read(struct file *file, char __user *buf, size_t count,
 		loff_t *offset)
 {
-	struct i2c_dev_data *data = file->private_data;
-	struct i2c_client *client = &data->client;
-	struct i2c_dev *i2c_dev = data->i2c_dev;
 	char *tmp;
 	int ret;
 
-	guard(rwsem_read)(&i2c_dev->rwsem);
-
-	if (!i2c_dev->adap)
-		return -ENODEV;
+	struct i2c_client *client = file->private_data;
 
 	/* Adapter must support I2C transfers */
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
@@ -145,16 +163,9 @@ static ssize_t i2cdev_read(struct file *file, char __user *buf, size_t count,
 static ssize_t i2cdev_write(struct file *file, const char __user *buf,
 		size_t count, loff_t *offset)
 {
-	struct i2c_dev_data *data = file->private_data;
-	struct i2c_client *client = &data->client;
-	struct i2c_dev *i2c_dev = data->i2c_dev;
 	int ret;
 	char *tmp;
-
-	guard(rwsem_read)(&i2c_dev->rwsem);
-
-	if (!i2c_dev->adap)
-		return -ENODEV;
+	struct i2c_client *client = file->private_data;
 
 	/* Adapter must support I2C transfers */
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
@@ -386,14 +397,10 @@ static noinline int i2cdev_ioctl_smbus(struct i2c_client *client,
 	return res;
 }
 
-static long i2cdev_ioctl_locked(struct file *file, unsigned int cmd, unsigned long arg)
+static long i2cdev_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	struct i2c_dev_data *data = file->private_data;
-	struct i2c_client *client = &data->client;
-	struct i2c_dev *i2c_dev = data->i2c_dev;
+	struct i2c_client *client = file->private_data;
 	unsigned long funcs;
-
-	lockdep_assert_held(&i2c_dev->rwsem);
 
 	dev_dbg(&client->adapter->dev, "ioctl, cmd=0x%02x, arg=0x%02lx\n",
 		cmd, arg);
@@ -503,19 +510,6 @@ static long i2cdev_ioctl_locked(struct file *file, unsigned int cmd, unsigned lo
 	return 0;
 }
 
-static long i2cdev_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
-{
-	struct i2c_dev_data *data = file->private_data;
-	struct i2c_dev *i2c_dev = data->i2c_dev;
-
-	guard(rwsem_read)(&i2c_dev->rwsem);
-
-	if (!i2c_dev->adap)
-		return -ENODEV;
-
-	return i2cdev_ioctl_locked(file, cmd, arg);
-}
-
 #ifdef CONFIG_COMPAT
 
 struct i2c_smbus_ioctl_data32 {
@@ -539,16 +533,8 @@ struct i2c_rdwr_ioctl_data32 {
 
 static long compat_i2cdev_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-	struct i2c_dev_data *data = file->private_data;
-	struct i2c_client *client = &data->client;
-	struct i2c_dev *i2c_dev = data->i2c_dev;
+	struct i2c_client *client = file->private_data;
 	unsigned long funcs;
-
-	guard(rwsem_read)(&i2c_dev->rwsem);
-
-	if (!i2c_dev->adap)
-		return -ENODEV;
-
 	switch (cmd) {
 	case I2C_FUNCS:
 		funcs = i2c_get_functionality(client->adapter);
@@ -605,7 +591,7 @@ static long compat_i2cdev_ioctl(struct file *file, unsigned int cmd, unsigned lo
 					  compat_ptr(data32.data));
 	}
 	default:
-		return i2cdev_ioctl_locked(file, cmd, arg);
+		return i2cdev_ioctl(file, cmd, arg);
 	}
 }
 #else
@@ -614,17 +600,13 @@ static long compat_i2cdev_ioctl(struct file *file, unsigned int cmd, unsigned lo
 
 static int i2cdev_open(struct inode *inode, struct file *file)
 {
-	struct i2c_dev *i2c_dev = container_of(inode->i_cdev, struct i2c_dev, cdev);
-	struct i2c_dev_data *data;
+	unsigned int minor = iminor(inode);
 	struct i2c_client *client;
 	struct i2c_adapter *adap;
 
-	guard(rwsem_read)(&i2c_dev->rwsem);
-
-	if (!i2c_dev->adap)
+	adap = i2c_get_adapter(minor);
+	if (!adap)
 		return -ENODEV;
-
-	adap = i2c_dev->adap;
 
 	/* This creates an anonymous i2c_client, which may later be
 	 * pointed to some address using I2C_SLAVE or I2C_SLAVE_FORCE.
@@ -633,27 +615,26 @@ static int i2cdev_open(struct inode *inode, struct file *file)
 	 * or I2C core code!!  It just holds private copies of addressing
 	 * information and maybe a PEC flag.
 	 */
-	data = kzalloc_obj(*data);
-	if (!data)
+	client = kzalloc_obj(*client);
+	if (!client) {
+		i2c_put_adapter(adap);
 		return -ENOMEM;
-
-	data->i2c_dev = i2c_dev;
-
-	client = &data->client;
-
+	}
 	snprintf(client->name, I2C_NAME_SIZE, "i2c-dev %d", adap->nr);
 
 	client->adapter = adap;
-	file->private_data = data;
+	file->private_data = client;
 
 	return 0;
 }
 
 static int i2cdev_release(struct inode *inode, struct file *file)
 {
-	struct i2c_dev_data *data = file->private_data;
+	struct i2c_client *client = file->private_data;
 
-	kfree(data);
+	i2c_put_adapter(client->adapter);
+	kfree(client);
+	file->private_data = NULL;
 
 	return 0;
 }
@@ -677,8 +658,9 @@ static const struct class i2c_dev_class = {
 
 static void i2cdev_dev_release(struct device *dev)
 {
-	struct i2c_dev *i2c_dev = to_i2c_dev(dev);
+	struct i2c_dev *i2c_dev;
 
+	i2c_dev = container_of(dev, struct i2c_dev, dev);
 	kfree(i2c_dev);
 }
 
@@ -692,20 +674,12 @@ static int i2cdev_attach_adapter(struct device *dev)
 		return NOTIFY_DONE;
 	adap = to_i2c_adapter(dev);
 
-	if (adap->nr >= I2C_MINORS) {
-		pr_err("Out of device minors (%d)\n", adap->nr);
+	i2c_dev = get_free_i2c_dev(adap);
+	if (IS_ERR(i2c_dev))
 		return NOTIFY_DONE;
-	}
-
-	i2c_dev = kzalloc_obj(*i2c_dev);
-	if (!i2c_dev)
-		return NOTIFY_DONE;
-
-	init_rwsem(&i2c_dev->rwsem);
-	i2c_dev->adap = adap;
 
 	cdev_init(&i2c_dev->cdev, &i2cdev_fops);
-	i2c_dev->cdev.owner = adap->owner;
+	i2c_dev->cdev.owner = THIS_MODULE;
 
 	device_initialize(&i2c_dev->dev);
 	i2c_dev->dev.devt = MKDEV(I2C_MAJOR, adap->nr);
@@ -719,25 +693,13 @@ static int i2cdev_attach_adapter(struct device *dev)
 
 	res = cdev_device_add(&i2c_dev->cdev, &i2c_dev->dev);
 	if (res)
-		goto err_clear_adap;
-
-	/*
-	 * The device list is only used at detach so the i2c-dev can be added
-	 * after registering the class device
-	 */
-	spin_lock(&i2c_dev_list_lock);
-	list_add_tail(&i2c_dev->list, &i2c_dev_list);
-	spin_unlock(&i2c_dev_list_lock);
+		goto err_put_i2c_dev;
 
 	pr_debug("adapter [%s] registered as minor %d\n", adap->name, adap->nr);
 	return NOTIFY_OK;
 
-err_clear_adap:
-	scoped_guard(rwsem_write, &i2c_dev->rwsem) {
-		i2c_dev->adap = NULL;
-	}
 err_put_i2c_dev:
-	put_device(&i2c_dev->dev);
+	put_i2c_dev(i2c_dev, false);
 	return NOTIFY_DONE;
 }
 
@@ -754,17 +716,7 @@ static int i2cdev_detach_adapter(struct device *dev)
 	if (!i2c_dev) /* attach_adapter must have failed */
 		return NOTIFY_DONE;
 
-	spin_lock(&i2c_dev_list_lock);
-	list_del(&i2c_dev->list);
-	spin_unlock(&i2c_dev_list_lock);
-
-	cdev_device_del(&i2c_dev->cdev, &i2c_dev->dev);
-
-	scoped_guard(rwsem_write, &i2c_dev->rwsem) {
-		i2c_dev->adap = NULL;
-	}
-
-	put_device(&i2c_dev->dev);
+	put_i2c_dev(i2c_dev, true);
 
 	pr_debug("adapter [%s] unregistered\n", adap->name);
 	return NOTIFY_OK;

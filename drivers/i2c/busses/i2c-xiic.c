@@ -15,6 +15,7 @@
 /* Supports:
  * Xilinx IIC
  */
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/errno.h>
 #include <linux/err.h>
@@ -30,7 +31,6 @@
 #include <linux/pm_runtime.h>
 #include <linux/iopoll.h>
 #include <linux/spinlock.h>
-#include <linux/units.h>
 
 #define DRIVER_NAME "xiic-i2c"
 #define DYNAMIC_MODE_READ_BROKEN_BIT	BIT(0)
@@ -421,7 +421,7 @@ static int xiic_setclk(struct xiic_i2c *i2c)
 	if (!i2c->i2c_clk || !i2c->input_clk)
 		return 0;
 
-	clk_in_mhz = DIV_ROUND_UP(i2c->input_clk, HZ_PER_MHZ);
+	clk_in_mhz = DIV_ROUND_UP(i2c->input_clk, 1000000);
 
 	switch (i2c->i2c_clk) {
 	case I2C_MAX_FAST_MODE_PLUS_FREQ:

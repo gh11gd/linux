@@ -12,6 +12,7 @@
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/sched.h>
@@ -63,7 +64,7 @@
 #define SYNQUACER_I2C_BC2R_SDAS		BIT(5)	// SDA Status
 
 /* PCLK frequency */
-#define SYNQUACER_I2C_BUS_CLK_FR(rate)	(((rate) / (20 * HZ_PER_MHZ)) + 1)
+#define SYNQUACER_I2C_BUS_CLK_FR(rate)	(((rate) / 20000000) + 1)
 
 /* STANDARD MODE frequency */
 #define SYNQUACER_I2C_CLK_MASTER_STD(rate)			\
@@ -72,7 +73,7 @@
 #define SYNQUACER_I2C_CLK_MASTER_FAST(rate)			\
 	DIV_ROUND_UP((DIV_ROUND_UP((rate), I2C_MAX_FAST_MODE_FREQ) - 2) * 2, 3)
 
-/* (clkrate <= 18 MHz) */
+/* (clkrate <= 18000000) */
 /* calculate the value of CS bits in CCR register on standard mode */
 #define SYNQUACER_I2C_CCR_CS_STD_MAX_18M(rate)			\
 	   ((SYNQUACER_I2C_CLK_MASTER_STD(rate) - 65)		\
@@ -89,7 +90,7 @@
 /* calculate the value of CS bits in CSR register on fast mode */
 #define SYNQUACER_I2C_CSR_CS_FAST_MAX_18M(rate)		0x00
 
-/* (clkrate > 18 MHz) */
+/* (clkrate > 18000000) */
 /* calculate the value of CS bits in CCR register on standard mode */
 #define SYNQUACER_I2C_CCR_CS_STD_MIN_18M(rate)			\
 	   ((SYNQUACER_I2C_CLK_MASTER_STD(rate) - 1)		\
@@ -111,11 +112,11 @@
 					& SYNQUACER_I2C_CSR_CS_MASK)
 
 /* min I2C clock frequency 14M */
-#define SYNQUACER_I2C_MIN_CLK_RATE	(14 * HZ_PER_MHZ)
+#define SYNQUACER_I2C_MIN_CLK_RATE	(14 * 1000000)
 /* max I2C clock frequency 200M */
-#define SYNQUACER_I2C_MAX_CLK_RATE	(200 * HZ_PER_MHZ)
+#define SYNQUACER_I2C_MAX_CLK_RATE	(200 * 1000000)
 /* I2C clock frequency 18M */
-#define SYNQUACER_I2C_CLK_RATE_18M	(18 * HZ_PER_MHZ)
+#define SYNQUACER_I2C_CLK_RATE_18M	(18 * 1000000)
 
 #define SYNQUACER_I2C_SPEED_FM		400	// Fast Mode
 #define SYNQUACER_I2C_SPEED_SM		100	// Standard Mode
