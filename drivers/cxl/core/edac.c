@@ -630,31 +630,21 @@ static int cxl_mem_ecs_set_attrbs(struct device *dev,
 			       0, NULL);
 }
 
-static int cxl_get_ecs_log_entry_type(u8 log_cap, u16 config, u32 *val)
+static u8 cxl_get_ecs_log_entry_type(u8 log_cap, u16 config)
 {
-	*val = FIELD_GET(CXL_ECS_LOG_ENTRY_TYPE_MASK, log_cap);
-
-	return 0;
+	return FIELD_GET(CXL_ECS_LOG_ENTRY_TYPE_MASK, log_cap);
 }
 
-static int cxl_get_ecs_threshold(u8 log_cap, u16 config, u32 *val)
+static u16 cxl_get_ecs_threshold(u8 log_cap, u16 config)
 {
 	u8 index = FIELD_GET(CXL_ECS_THRESHOLD_COUNT_MASK, config);
 
-	if (index >= ARRAY_SIZE(ecs_supp_threshold) ||
-	    !ecs_supp_threshold[index])
-		return -EINVAL;
-
-	*val = ecs_supp_threshold[index];
-
-	return 0;
+	return ecs_supp_threshold[index];
 }
 
-static int cxl_get_ecs_count_mode(u8 log_cap, u16 config, u32 *val)
+static u8 cxl_get_ecs_count_mode(u8 log_cap, u16 config)
 {
-	*val = FIELD_GET(CXL_ECS_COUNT_MODE_MASK, config);
-
-	return 0;
+	return FIELD_GET(CXL_ECS_COUNT_MODE_MASK, config);
 }
 
 #define CXL_ECS_GET_ATTR(attrb)						    \
@@ -671,7 +661,9 @@ static int cxl_get_ecs_count_mode(u8 log_cap, u16 config, u32 *val)
 		if (ret)						    \
 			return ret;					    \
 									    \
-		return cxl_get_ecs_##attrb(log_cap, config, val);	    \
+		*val = cxl_get_ecs_##attrb(log_cap, config);		    \
+									    \
+		return 0;						    \
 	}
 
 CXL_ECS_GET_ATTR(log_entry_type)
@@ -925,54 +917,39 @@ struct cxl_mem_repair_attrbs {
 	enum cxl_mem_repair_type repair_type;
 };
 
-/*
- * The low bits of the event record DPA are flags (VOLATILE, NOT_REPAIRABLE).
- * Records are looked up by the DPA user space writes back, which comes from
- * the trace event and has the flags masked off, so key them the same way.
- */
-static inline unsigned long cxl_rec_dpa(const struct cxl_event_media_hdr *hdr)
-{
-	return le64_to_cpu(hdr->phys_addr) & CXL_DPA_MASK;
-}
-
-static inline bool cxl_rec_not_repairable(const struct cxl_event_media_hdr *hdr)
-{
-	return le64_to_cpu(hdr->phys_addr) & CXL_DPA_NOT_REPAIRABLE;
-}
-
-static bool cxl_check_for_rec_gen_media(struct cxl_memdev *cxlmd,
-					struct cxl_mem_repair_attrbs *attrbs)
+static struct cxl_event_gen_media *
+cxl_find_rec_gen_media(struct cxl_memdev *cxlmd,
+		       struct cxl_mem_repair_attrbs *attrbs)
 {
 	struct cxl_mem_err_rec *array_rec = cxlmd->err_rec_array;
 	struct cxl_event_gen_media *rec;
-	bool found;
 
 	if (!array_rec)
-		return false;
+		return NULL;
 
-	if (attrbs->repair_type != CXL_PPR)
-		return false;
-
-	xa_lock(&array_rec->rec_gen_media);
 	rec = xa_load(&array_rec->rec_gen_media, attrbs->dpa);
-	found = rec && !cxl_rec_not_repairable(&rec->media_hdr);
-	xa_unlock(&array_rec->rec_gen_media);
+	if (!rec)
+		return NULL;
 
-	return found;
+	if (attrbs->repair_type == CXL_PPR)
+		return rec;
+
+	return NULL;
 }
 
-/* Caller holds the xarray lock. The record may be freed once it is dropped. */
 static struct cxl_event_dram *
-__cxl_find_rec_dram(struct xarray *rec_xarray,
-		    struct cxl_mem_repair_attrbs *attrbs)
+cxl_find_rec_dram(struct cxl_memdev *cxlmd,
+		  struct cxl_mem_repair_attrbs *attrbs)
 {
+	struct cxl_mem_err_rec *array_rec = cxlmd->err_rec_array;
 	struct cxl_event_dram *rec;
 	u16 validity_flags;
 
-	lockdep_assert_held(&rec_xarray->xa_lock);
+	if (!array_rec)
+		return NULL;
 
-	rec = xa_load(rec_xarray, attrbs->dpa);
-	if (!rec || cxl_rec_not_repairable(&rec->media_hdr))
+	rec = xa_load(&array_rec->rec_dram, attrbs->dpa);
+	if (!rec)
 		return NULL;
 
 	validity_flags = get_unaligned_le16(rec->media_hdr.validity_flags);
@@ -1051,30 +1028,6 @@ __cxl_find_rec_dram(struct xarray *rec_xarray,
 	return NULL;
 }
 
-/*
- * cxl_store_rec_dram() replaces and frees records while the repair path only
- * holds cxl_rwsem for read, so look the record up and read it under the
- * xarray lock, and hand back a copy of the record.
- */
-static bool cxl_find_rec_dram(struct cxl_memdev *cxlmd,
-			      struct cxl_mem_repair_attrbs *attrbs,
-			      struct cxl_event_dram *out)
-{
-	struct cxl_mem_err_rec *array_rec = cxlmd->err_rec_array;
-	struct cxl_event_dram *rec;
-
-	if (!array_rec)
-		return false;
-
-	xa_lock(&array_rec->rec_dram);
-	rec = __cxl_find_rec_dram(&array_rec->rec_dram, attrbs);
-	if (rec && out)
-		*out = *rec;
-	xa_unlock(&array_rec->rec_dram);
-
-	return rec;
-}
-
 #define CXL_MAX_STORAGE_DAYS 10
 #define CXL_MAX_STORAGE_TIME_SECS (CXL_MAX_STORAGE_DAYS * 24 * 60 * 60)
 
@@ -1151,7 +1104,8 @@ int cxl_store_rec_gen_media(struct cxl_memdev *cxlmd, union cxl_event *evt)
 		return -ENOMEM;
 
 	old_rec = xa_store(&array_rec->rec_gen_media,
-			   cxl_rec_dpa(&rec->media_hdr), rec, GFP_KERNEL);
+			   le64_to_cpu(rec->media_hdr.phys_addr), rec,
+			   GFP_KERNEL);
 	if (xa_is_err(old_rec)) {
 		kfree(rec);
 		return xa_err(old_rec);
@@ -1180,7 +1134,8 @@ int cxl_store_rec_dram(struct cxl_memdev *cxlmd, union cxl_event *evt)
 		return -ENOMEM;
 
 	old_rec = xa_store(&array_rec->rec_dram,
-			   cxl_rec_dpa(&rec->media_hdr), rec, GFP_KERNEL);
+			   le64_to_cpu(rec->media_hdr.phys_addr), rec,
+			   GFP_KERNEL);
 	if (xa_is_err(old_rec)) {
 		kfree(rec);
 		return xa_err(old_rec);
@@ -1342,9 +1297,9 @@ cxl_mem_sparing_get_attrbs(struct cxl_mem_sparing_context *cxl_sparing_ctx)
 	return 0;
 }
 
-static bool cxl_mem_get_rec_dram(struct cxl_memdev *cxlmd,
-				 struct cxl_mem_sparing_context *ctx,
-				 struct cxl_event_dram *rec)
+static struct cxl_event_dram *
+cxl_mem_get_rec_dram(struct cxl_memdev *cxlmd,
+		     struct cxl_mem_sparing_context *ctx)
 {
 	struct cxl_mem_repair_attrbs attrbs = { 0 };
 
@@ -1376,10 +1331,10 @@ static bool cxl_mem_get_rec_dram(struct cxl_memdev *cxlmd,
 		attrbs.repair_type = CXL_RANK_SPARING;
 		break;
 	default:
-		return false;
+		return NULL;
 	}
 
-	return cxl_find_rec_dram(cxlmd, &attrbs, rec);
+	return cxl_find_rec_dram(cxlmd, &attrbs);
 }
 
 static int
@@ -1388,8 +1343,7 @@ cxl_mem_perform_sparing(struct device *dev,
 {
 	struct cxl_memdev *cxlmd = cxl_sparing_ctx->cxlmd;
 	struct cxl_memdev_sparing_in_payload sparing_pi;
-	struct cxl_event_dram rec;
-	bool rec_found = false;
+	struct cxl_event_dram *rec = NULL;
 	u16 validity_flags = 0;
 	int ret;
 
@@ -1407,14 +1361,11 @@ cxl_mem_perform_sparing(struct device *dev,
 			return -EBUSY;
 	} else {
 		if (cxl_is_memdev_memory_online(cxlmd)) {
-			rec_found = cxl_mem_get_rec_dram(cxlmd, cxl_sparing_ctx,
-							 &rec);
-			if (!rec_found)
+			rec = cxl_mem_get_rec_dram(cxlmd, cxl_sparing_ctx);
+			if (!rec)
 				return -EINVAL;
 
-			validity_flags =
-				get_unaligned_le16(rec.media_hdr.validity_flags);
-			if (!validity_flags)
+			if (!get_unaligned_le16(rec->media_hdr.validity_flags))
 				return -EINVAL;
 		}
 	}
@@ -1424,10 +1375,13 @@ cxl_mem_perform_sparing(struct device *dev,
 	if (cxl_sparing_ctx->persist_mode)
 		sparing_pi.flags |= CXL_SET_HARD_SPARING(1);
 
+	if (rec)
+		validity_flags = get_unaligned_le16(rec->media_hdr.validity_flags);
+
 	switch (cxl_sparing_ctx->repair_type) {
 	case EDAC_REPAIR_CACHELINE_SPARING:
 		sparing_pi.column = cpu_to_le16(cxl_sparing_ctx->column);
-		if (!rec_found || (validity_flags & CXL_DER_VALID_SUB_CHANNEL)) {
+		if (!rec || (validity_flags & CXL_DER_VALID_SUB_CHANNEL)) {
 			sparing_pi.flags |= CXL_SET_SPARING_SUB_CHNL_VALID(1);
 			sparing_pi.sub_channel = cxl_sparing_ctx->sub_channel;
 		}
@@ -1444,9 +1398,9 @@ cxl_mem_perform_sparing(struct device *dev,
 		fallthrough;
 	default:
 		sparing_pi.channel = cxl_sparing_ctx->channel;
-		if ((rec_found && (validity_flags & CXL_DER_VALID_NIBBLE)) ||
-		    (!rec_found && (!cxl_sparing_ctx->nibble_mask ||
-				    (cxl_sparing_ctx->nibble_mask & 0xFFFFFF)))) {
+		if ((rec && (validity_flags & CXL_DER_VALID_NIBBLE)) ||
+		    (!rec && (!cxl_sparing_ctx->nibble_mask ||
+			     (cxl_sparing_ctx->nibble_mask & 0xFFFFFF)))) {
 			sparing_pi.flags |= CXL_SET_SPARING_NIB_MASK_VALID(1);
 			put_unaligned_le24(cxl_sparing_ctx->nibble_mask,
 					   sparing_pi.nibble_mask);
@@ -1858,8 +1812,8 @@ static int cxl_mem_perform_ppr(struct cxl_ppr_context *cxl_ppr_ctx)
 			attrbs.repair_type = CXL_PPR;
 			attrbs.dpa = cxl_ppr_ctx->dpa;
 			attrbs.nibble_mask = cxl_ppr_ctx->nibble_mask;
-			if (!cxl_find_rec_dram(cxlmd, &attrbs, NULL) &&
-			    !cxl_check_for_rec_gen_media(cxlmd, &attrbs))
+			if (!cxl_find_rec_dram(cxlmd, &attrbs) &&
+			    !cxl_find_rec_gen_media(cxlmd, &attrbs))
 				return -EINVAL;
 		}
 	}
