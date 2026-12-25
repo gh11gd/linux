@@ -643,13 +643,11 @@ where
     /// Create a new attribute.
     ///
     /// The attribute will appear as a file with name given by `name`.
-    /// `owner` identifies the module implementing the attribute operations.
-    /// Opening the attribute takes a reference to this module.
-    pub const fn new(name: &'static CStr, owner: &'static ThisModule) -> Self {
+    pub const fn new(name: &'static CStr) -> Self {
         Self {
             attribute: Opaque::new(bindings::configfs_attribute {
                 ca_name: crate::str::as_char_ptr_in_const_context(name),
-                ca_owner: owner.as_ptr(),
+                ca_owner: core::ptr::null_mut(),
                 ca_mode: 0o660,
                 show: Some(Self::show),
                 store: if O::HAS_STORE {
@@ -874,7 +872,7 @@ impl<Container, Data> ItemType<Container, Data> {
 ///                 }
 ///             };
 ///             C
-///         }, kernel::module::this_module::<crate::LocalModule>())
+///         })
 ///     };
 ///
 ///     static CONFIGURATION_BAR_ATTR: kernel::configfs::Attribute<
@@ -895,7 +893,7 @@ impl<Container, Data> ItemType<Container, Data> {
 ///                 }
 ///             };
 ///             C
-///         }, kernel::module::this_module::<crate::LocalModule>())
+///         })
 ///     };
 ///
 ///     const N: usize = (1usize + (1usize + 0usize)) + 1usize;
@@ -1046,7 +1044,6 @@ macro_rules! configfs_attrs {
                             unsafe {
                                 $crate::configfs::Attribute::new(
                                     $crate::c_str!(::core::stringify!($name)),
-                                    $crate::module::this_module::<crate::LocalModule>(),
                                 )
                             };
                 )*
