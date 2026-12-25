@@ -547,7 +547,7 @@ static const struct drm_connector_helper_funcs gm12u320_conn_helper_funcs = {
 static const struct drm_connector_funcs gm12u320_conn_funcs = {
 	.fill_modes = drm_helper_probe_single_connector_modes,
 	.destroy = drm_connector_cleanup,
-	.atomic_create_state = drm_atomic_helper_connector_create_state,
+	.reset = drm_atomic_helper_connector_reset,
 	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 };
@@ -772,9 +772,7 @@ static int gm12u320_usb_probe(struct usb_interface *interface,
 	if (ret)
 		return ret;
 
-	ret = drm_mode_config_create_initial_state(dev);
-	if (ret)
-		return ret;
+	drm_mode_config_reset(dev);
 
 	usb_set_intfdata(interface, dev);
 	ret = drm_dev_register(dev, 0);

@@ -12,7 +12,10 @@ use kernel::{
         shmem, //
     },
     prelude::*,
-    sync::aref::ARef, //
+    sync::{
+        aref::ARef,
+        Arc, //
+    }, //
 };
 
 use crate::{
@@ -79,16 +82,16 @@ pub(crate) enum KernelBoVaAlloc {
 /// a GEM object with automatic GPU virtual address (VA) space mapping and cleanup.
 ///
 /// When dropped, the buffer is automatically unmapped from the GPU VA space.
-pub(crate) struct KernelBo<'a, 'res> {
+pub(crate) struct KernelBo<'drm> {
     /// The underlying GEM buffer object.
     bo: ARef<Bo>,
     /// The GPU VM this buffer is mapped into.
-    vm: &'a Vm<'a, 'res>,
+    vm: Arc<Vm<'drm>>,
     /// The GPU VA range occupied by this buffer.
     va_range: Range<u64>,
 }
 
-impl<'a, 'res> KernelBo<'a, 'res> {
+impl<'drm> KernelBo<'drm> {
     /// Creates a new kernel-owned buffer object and maps it into GPU VA space.
     ///
     /// This function allocates a new shmem-backed GEM object and immediately maps
@@ -96,7 +99,7 @@ impl<'a, 'res> KernelBo<'a, 'res> {
     /// cleaned up when the [`KernelBo`] is dropped.
     pub(crate) fn new(
         ddev: &TyrDrmDevice,
-        vm: &'a Vm<'a, 'res>,
+        vm: Arc<Vm<'drm>>,
         size: u64,
         va_alloc: KernelBoVaAlloc,
         flags: VmMapFlags,
@@ -135,7 +138,7 @@ impl<'a, 'res> KernelBo<'a, 'res> {
     }
 }
 
-impl Drop for KernelBo<'_, '_> {
+impl Drop for KernelBo<'_> {
     fn drop(&mut self) {
         let va = self.va_range.start;
         let size = self.va_range.end - self.va_range.start;

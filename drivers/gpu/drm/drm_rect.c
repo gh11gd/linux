@@ -52,14 +52,15 @@ bool drm_rect_intersect(struct drm_rect *r1, const struct drm_rect *r2)
 }
 EXPORT_SYMBOL(drm_rect_intersect);
 
-static u32 clip_scaled(int src, int dst, s64 *clip)
+static u32 clip_scaled(int src, int dst, int *clip)
 {
 	u64 tmp;
 
-	/* Only clip what we have. Keeps the result bounded. */
-	*clip = min_t(s64, *clip, dst);
-	if (!dst)
+	if (dst == 0)
 		return 0;
+
+	/* Only clip what we have. Keeps the result bounded. */
+	*clip = min(*clip, dst);
 
 	tmp = mul_u32_u32(src, dst - *clip);
 
@@ -90,9 +91,9 @@ static u32 clip_scaled(int src, int dst, s64 *clip)
 bool drm_rect_clip_scaled(struct drm_rect *src, struct drm_rect *dst,
 			  const struct drm_rect *clip)
 {
-	s64 diff;
+	int diff;
 
-	diff = (s64)clip->x1 - dst->x1;
+	diff = clip->x1 - dst->x1;
 	if (diff > 0) {
 		u32 new_src_w = clip_scaled(drm_rect_width(src),
 					    drm_rect_width(dst), &diff);
@@ -100,7 +101,7 @@ bool drm_rect_clip_scaled(struct drm_rect *src, struct drm_rect *dst,
 		src->x1 = src->x2 - new_src_w;
 		dst->x1 += diff;
 	}
-	diff = (s64)clip->y1 - dst->y1;
+	diff = clip->y1 - dst->y1;
 	if (diff > 0) {
 		u32 new_src_h = clip_scaled(drm_rect_height(src),
 					    drm_rect_height(dst), &diff);
@@ -108,7 +109,7 @@ bool drm_rect_clip_scaled(struct drm_rect *src, struct drm_rect *dst,
 		src->y1 = src->y2 - new_src_h;
 		dst->y1 += diff;
 	}
-	diff = (s64)dst->x2 - clip->x2;
+	diff = dst->x2 - clip->x2;
 	if (diff > 0) {
 		u32 new_src_w = clip_scaled(drm_rect_width(src),
 					    drm_rect_width(dst), &diff);
@@ -116,7 +117,7 @@ bool drm_rect_clip_scaled(struct drm_rect *src, struct drm_rect *dst,
 		src->x2 = src->x1 + new_src_w;
 		dst->x2 -= diff;
 	}
-	diff = (s64)dst->y2 - clip->y2;
+	diff = dst->y2 - clip->y2;
 	if (diff > 0) {
 		u32 new_src_h = clip_scaled(drm_rect_height(src),
 					    drm_rect_height(dst), &diff);

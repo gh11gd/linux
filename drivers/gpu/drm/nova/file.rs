@@ -7,6 +7,7 @@ use crate::driver::{
 };
 use crate::gem::NovaObject;
 use kernel::{
+    alloc::flags::*,
     drm::{
         self,
         gem::BaseObject,
@@ -99,14 +100,11 @@ fn write_info<T: AsBytes>(info: &mut uapi::drm_nova_info, value: T) -> Result {
     Ok(())
 }
 
-impl drm::file::DriverFile<'_> for File {
+impl drm::file::DriverFile for File {
     type Driver = NovaDriver;
 
-    fn open(
-        _device: &NovaDevice<Registered>,
-        _reg_data: &DrmRegData<'_>,
-    ) -> impl PinInit<Self, Error> {
-        Ok(Self)
+    fn open(_dev: &NovaDevice) -> Result<Pin<KBox<Self>>> {
+        Ok(KBox::new(Self, GFP_KERNEL)?.into())
     }
 }
 
@@ -116,7 +114,7 @@ impl File {
         dev: &NovaDevice<Registered>,
         _reg_data: &DrmRegData<'_>,
         req: &mut uapi::drm_nova_gem_create,
-        file: &drm::File<NovaDriver>,
+        file: &drm::File<File>,
     ) -> Result<u32> {
         let obj = NovaObject::new(dev, req.size.try_into()?)?;
 
@@ -130,7 +128,7 @@ impl File {
         _dev: &NovaDevice<Registered>,
         _reg_data: &DrmRegData<'_>,
         req: &mut uapi::drm_nova_gem_info,
-        file: &drm::File<NovaDriver>,
+        file: &drm::File<File>,
     ) -> Result<u32> {
         let bo = NovaObject::lookup_handle(file, req.handle)?;
 
@@ -144,7 +142,7 @@ impl File {
         _dev: &NovaDevice<Registered>,
         reg_data: &DrmRegData<'_>,
         info: &mut uapi::drm_nova_info,
-        _file: &drm::File<NovaDriver>,
+        _file: &drm::File<File>,
     ) -> Result<u32> {
         match info.id {
             uapi::DRM_NOVA_INFO_GPU => write_info(info, GpuInfo::new(reg_data)?)?,

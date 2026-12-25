@@ -228,7 +228,9 @@ static int aspeed_gfx_load(struct drm_device *drm)
 		return ret;
 	}
 
-	return drm_mode_config_create_initial_state(drm);
+	drm_mode_config_reset(drm);
+
+	return 0;
 }
 
 static void aspeed_gfx_unload(struct drm_device *drm)

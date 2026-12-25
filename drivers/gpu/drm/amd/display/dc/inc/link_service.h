@@ -77,11 +77,7 @@
  */
 #include "core_types.h"
 
-struct link_service_options {
-	bool enable_dpms_v2;
-};
-
-struct link_service *link_create_link_service(struct link_service_options options);
+struct link_service *link_create_link_service(void);
 void link_destroy_link_service(struct link_service **link_srv);
 
 struct link_init_data {

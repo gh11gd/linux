@@ -579,15 +579,9 @@ static int mtk_drm_kms_init(struct drm_device *drm)
 		goto err_component_unbind;
 
 	drm_kms_helper_poll_init(drm);
-
-	ret = drm_mode_config_create_initial_state(drm);
-	if (ret)
-		goto err_fini_poll;
+	drm_mode_config_reset(drm);
 
 	return 0;
-
-err_fini_poll:
-	drm_kms_helper_poll_fini(drm);
 
 err_component_unbind:
 	for (i = 0; i < private->data->mmsys_dev_num; i++)
@@ -809,8 +803,6 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	  .data = (void *)MTK_DPI },
 	{ .compatible = "mediatek,mt8167-dsi",
 	  .data = (void *)MTK_DSI },
-	{ .compatible = "mediatek,mt8167-dpi",
-	  .data = (void *)MTK_DPI },
 	{ .compatible = "mediatek,mt8173-dpi",
 	  .data = (void *)MTK_DPI },
 	{ .compatible = "mediatek,mt8183-dpi",

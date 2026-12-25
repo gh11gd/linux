@@ -1660,14 +1660,14 @@ EXPORT_SYMBOL(drm_dp_downstream_id);
 
 /**
  * drm_dp_downstream_debug() - debug DP branch devices
- * @p: pointer to drm printer
+ * @m: pointer for debugfs file
  * @dpcd: DisplayPort configuration data
  * @port_cap: port capabilities
  * @drm_edid: EDID
  * @aux: DisplayPort AUX channel
  *
  */
-void drm_dp_downstream_debug(struct drm_printer *p,
+void drm_dp_downstream_debug(struct seq_file *m,
 			     const u8 dpcd[DP_RECEIVER_CAP_SIZE],
 			     const u8 port_cap[4],
 			     const struct drm_edid *drm_edid,
@@ -1683,67 +1683,68 @@ void drm_dp_downstream_debug(struct drm_printer *p,
 	int type = port_cap[0] & DP_DS_PORT_TYPE_MASK;
 	bool branch_device = drm_dp_is_branch(dpcd);
 
-	drm_printf_indent(p, 1, "DP branch device present: %s\n",
-			  str_yes_no(branch_device));
+	seq_printf(m, "\tDP branch device present: %s\n",
+		   str_yes_no(branch_device));
 
 	if (!branch_device)
 		return;
 
 	switch (type) {
 	case DP_DS_PORT_TYPE_DP:
-		drm_printf_indent(p, 2, "Type: DisplayPort\n");
+		seq_puts(m, "\t\tType: DisplayPort\n");
 		break;
 	case DP_DS_PORT_TYPE_VGA:
-		drm_printf_indent(p, 2, "Type: VGA\n");
+		seq_puts(m, "\t\tType: VGA\n");
 		break;
 	case DP_DS_PORT_TYPE_DVI:
-		drm_printf_indent(p, 2, "Type: DVI\n");
+		seq_puts(m, "\t\tType: DVI\n");
 		break;
 	case DP_DS_PORT_TYPE_HDMI:
-		drm_printf_indent(p, 2, "Type: HDMI\n");
+		seq_puts(m, "\t\tType: HDMI\n");
 		break;
 	case DP_DS_PORT_TYPE_NON_EDID:
-		drm_printf_indent(p, 2, "Type: others without EDID support\n");
+		seq_puts(m, "\t\tType: others without EDID support\n");
 		break;
 	case DP_DS_PORT_TYPE_DP_DUALMODE:
-		drm_printf_indent(p, 2, "Type: DP++\n");
+		seq_puts(m, "\t\tType: DP++\n");
 		break;
 	case DP_DS_PORT_TYPE_WIRELESS:
-		drm_printf_indent(p, 2, "Type: Wireless\n");
+		seq_puts(m, "\t\tType: Wireless\n");
 		break;
 	default:
-		drm_printf_indent(p, 2, "Type: N/A\n");
+		seq_puts(m, "\t\tType: N/A\n");
 	}
 
 	memset(id, 0, sizeof(id));
 	drm_dp_downstream_id(aux, id);
-	drm_printf_indent(p, 2, "ID: %s\n", id);
+	seq_printf(m, "\t\tID: %s\n", id);
 
 	len = drm_dp_dpcd_read_data(aux, DP_BRANCH_HW_REV, &rev[0], 1);
 	if (!len)
-		drm_printf_indent(p, 2, "HW: %d.%d\n", (rev[0] & 0xf0) >> 4, rev[0] & 0xf);
+		seq_printf(m, "\t\tHW: %d.%d\n",
+			   (rev[0] & 0xf0) >> 4, rev[0] & 0xf);
 
 	len = drm_dp_dpcd_read_data(aux, DP_BRANCH_SW_REV, rev, 2);
 	if (!len)
-		drm_printf_indent(p, 2, "SW: %d.%d\n", rev[0], rev[1]);
+		seq_printf(m, "\t\tSW: %d.%d\n", rev[0], rev[1]);
 
 	if (detailed_cap_info) {
 		clk = drm_dp_downstream_max_dotclock(dpcd, port_cap);
 		if (clk > 0)
-			drm_printf_indent(p, 2, "Max dot clock: %d kHz\n", clk);
+			seq_printf(m, "\t\tMax dot clock: %d kHz\n", clk);
 
 		clk = drm_dp_downstream_max_tmds_clock(dpcd, port_cap, drm_edid);
 		if (clk > 0)
-			drm_printf_indent(p, 2, "Max TMDS clock: %d kHz\n", clk);
+			seq_printf(m, "\t\tMax TMDS clock: %d kHz\n", clk);
 
 		clk = drm_dp_downstream_min_tmds_clock(dpcd, port_cap, drm_edid);
 		if (clk > 0)
-			drm_printf_indent(p, 2, "Min TMDS clock: %d kHz\n", clk);
+			seq_printf(m, "\t\tMin TMDS clock: %d kHz\n", clk);
 
 		bpc = drm_dp_downstream_max_bpc(dpcd, port_cap, drm_edid);
 
 		if (bpc > 0)
-			drm_printf_indent(p, 2, "Max bpc: %d\n", bpc);
+			seq_printf(m, "\t\tMax bpc: %d\n", bpc);
 	}
 }
 EXPORT_SYMBOL(drm_dp_downstream_debug);

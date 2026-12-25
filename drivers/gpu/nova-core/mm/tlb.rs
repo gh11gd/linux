@@ -64,31 +64,23 @@ bounded_enum! {
 
 /// TLB manager for GPU translation buffer operations.
 #[pin_data]
-pub(crate) struct Tlb<'tlb>
-where
-    // Hide the mutex's invariant resource lifetime so `Tlb` remains covariant.
-    exists<'res>: 'tlb,
-{
-    /// TLB flush serialization lock.
-    ///
-    /// Do not hold this lock across reclaimable memory allocations; see the
-    /// [MM locking rules](crate::mm#locking).
+pub(crate) struct Tlb<'gpu> {
+    bar: Bar0<'gpu>,
+    /// TLB flush serialization lock: This lock is designed to be acquired during
+    /// the DMA fence signalling critical path. It should NEVER be held across any
+    /// reclaimable CPU memory allocations because the memory reclaim path can
+    /// call `dma_fence_wait()` (when implemented), which would deadlock if lock held.
     #[pin]
-    #[uses('res: invariant)]
-    bar: Mutex<Bar0<'res>>,
+    lock: Mutex<()>,
 }
 
-impl<'tlb> Tlb<'tlb> {
+impl<'gpu> Tlb<'gpu> {
     /// Create a new TLB manager.
-    pub(super) fn new(bar: Bar0<'tlb>) -> impl PinInit<Self> {
+    pub(super) fn new(bar: Bar0<'gpu>) -> impl PinInit<Self> {
         pin_init!(Self {
-            bar <- new_mutex!(bar, "tlb_flush"),
+            bar,
+            lock <- new_mutex!((), "tlb_flush"),
         })
-    }
-
-    /// Runs `f` with the TLB locked.
-    fn with_bar_locked<R>(&self, f: impl FnOnce(Bar0<'_>) -> R) -> R {
-        self.with_bar(|bar| f(*bar.lock()))
     }
 
     /// Flush the GPU TLB for a specific page directory base.
@@ -97,32 +89,32 @@ impl<'tlb> Tlb<'tlb> {
     /// Must be called after modifying page table entries to ensure the GPU sees
     /// the updated mappings.
     pub(super) fn flush(&self, pdb_addr: VramAddress) -> Result {
-        self.with_bar_locked(|bar| {
-            // Write PDB address.
-            bar.write_reg(regs::NV_TLB_FLUSH_PDB_LO::from_pdb_addr(
-                pdb_addr.into_raw(),
-            ));
-            bar.write_reg(regs::NV_TLB_FLUSH_PDB_HI::from_pdb_addr(
-                pdb_addr.into_raw(),
-            ));
+        let _guard = self.lock.lock();
 
-            // Trigger flush.
-            bar.write_reg(
-                regs::NV_TLB_FLUSH_CTRL::zeroed()
-                    .with_all_va(true)
-                    .with_ack(TlbAckMode::None)
-                    .with_trigger(true),
-            );
+        // Write PDB address.
+        self.bar.write_reg(regs::NV_TLB_FLUSH_PDB_LO::from_pdb_addr(
+            pdb_addr.into_raw(),
+        ));
+        self.bar.write_reg(regs::NV_TLB_FLUSH_PDB_HI::from_pdb_addr(
+            pdb_addr.into_raw(),
+        ));
 
-            // Poll for completion.
-            read_poll_timeout(
-                || Ok(bar.read(regs::NV_TLB_FLUSH_CTRL)),
-                |ctrl: &regs::NV_TLB_FLUSH_CTRL| !ctrl.trigger(),
-                Delta::ZERO,
-                Delta::from_secs(2),
-            )?;
+        // Trigger flush.
+        self.bar.write_reg(
+            regs::NV_TLB_FLUSH_CTRL::zeroed()
+                .with_all_va(true)
+                .with_ack(TlbAckMode::None)
+                .with_trigger(true),
+        );
 
-            Ok(())
-        })
+        // Poll for completion.
+        read_poll_timeout(
+            || Ok(self.bar.read(regs::NV_TLB_FLUSH_CTRL)),
+            |ctrl: &regs::NV_TLB_FLUSH_CTRL| !ctrl.trigger(),
+            Delta::ZERO,
+            Delta::from_secs(2),
+        )?;
+
+        Ok(())
     }
 }

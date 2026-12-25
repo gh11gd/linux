@@ -24,8 +24,6 @@
  * - OSD1 RGB565/RGB888/xRGB8888 scanout
  * - RGB conversion to x/cb/cr
  * - Progressive or Interlace buffer scanout
- * - Linear 32-bit RGB on OSD2 with plane alpha on G12A, G12B and SM1
- *   (progressive scanout without scaling)
  * - OSD1 Commit on Vsync
  * - HDR OSD matrix for GXL/GXM
  *
@@ -37,7 +35,8 @@
  * - Colorkey Alpha matching
  * - Big endian scanout
  * - X/Y reverse scanout
- * - Global alpha setup on OSD1
+ * - Global alpha setup
+ * - OSD2 support, would need interlace switching on vsync
  * - OSD1 full scaling to support TV overscan
  */
 
@@ -79,33 +78,32 @@ static int eotf_bypass_coeff[EOTF_COEFF_SIZE] = {
 	EOTF_COEFF_RIGHTSHIFT /* right shift */
 };
 
-static void meson_viu_set_g12a_osd_matrix(struct meson_drm *priv,
-					  unsigned int index, int *m)
+static void meson_viu_set_g12a_osd1_matrix(struct meson_drm *priv,
+					   int *m, bool csc_on)
 {
-	u32 offset = index ? VPP_WRAP_OSD2_MATRIX_COEF00_01 -
-			     VPP_WRAP_OSD1_MATRIX_COEF00_01 : 0;
+	/* VPP WRAP OSD1 matrix */
 	writel(((m[0] & 0xfff) << 16) | (m[1] & 0xfff),
-		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_PRE_OFFSET0_1 + offset));
+		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_PRE_OFFSET0_1));
 	writel(m[2] & 0xfff,
-		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_PRE_OFFSET2 + offset));
+		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_PRE_OFFSET2));
 	writel(((m[3] & 0x1fff) << 16) | (m[4] & 0x1fff),
-		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_COEF00_01 + offset));
+		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_COEF00_01));
 	writel(((m[5] & 0x1fff) << 16) | (m[6] & 0x1fff),
-		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_COEF02_10 + offset));
+		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_COEF02_10));
 	writel(((m[7] & 0x1fff) << 16) | (m[8] & 0x1fff),
-		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_COEF11_12 + offset));
+		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_COEF11_12));
 	writel(((m[9] & 0x1fff) << 16) | (m[10] & 0x1fff),
-		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_COEF20_21 + offset));
+		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_COEF20_21));
 	writel((m[11] & 0x1fff),
-		priv->io_base +	_REG(VPP_WRAP_OSD1_MATRIX_COEF22 + offset));
+		priv->io_base +	_REG(VPP_WRAP_OSD1_MATRIX_COEF22));
 
 	writel(((m[18] & 0xfff) << 16) | (m[19] & 0xfff),
-		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_OFFSET0_1 + offset));
+		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_OFFSET0_1));
 	writel(m[20] & 0xfff,
-		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_OFFSET2 + offset));
+		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_OFFSET2));
 
-	writel_bits_relaxed(BIT(0), BIT(0),
-			    priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_EN_CTRL + offset));
+	writel_bits_relaxed(BIT(0), csc_on ? BIT(0) : 0,
+		priv->io_base + _REG(VPP_WRAP_OSD1_MATRIX_EN_CTRL));
 }
 
 static void meson_viu_set_osd_matrix(struct meson_drm *priv,
@@ -428,8 +426,8 @@ void meson_viu_init(struct meson_drm *priv)
 	    meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL))
 		meson_viu_load_matrix(priv);
 	else if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A)) {
-		meson_viu_set_g12a_osd_matrix(priv, 0, RGB709_to_YUV709l_coeff);
-		meson_viu_set_g12a_osd_matrix(priv, 1, RGB709_to_YUV709l_coeff);
+		meson_viu_set_g12a_osd1_matrix(priv, RGB709_to_YUV709l_coeff,
+					       true);
 		/* fix green/pink color distortion from vendor u-boot */
 		writel_bits_relaxed(OSD1_HDR2_CTRL_REG_ONLY_MAT |
 				OSD1_HDR2_CTRL_VDIN0_HDR2_TOP_EN, 0,
@@ -497,27 +495,12 @@ void meson_viu_init(struct meson_drm *priv)
 				    priv->io_base + _REG(DOLBY_PATH_CTRL));
 
 		meson_viu_g12a_disable_osd1_afbc(priv);
-
-		/* OSD2 uses the canvas path without its scaler or AFBC decoder. */
-		writel_relaxed(0, priv->io_base + _REG(OSD2_SC_CTRL0));
-		writel_relaxed(0, priv->io_base + _REG(OSD2_VSC_CTRL0));
-		writel_relaxed(0, priv->io_base + _REG(OSD2_HSC_CTRL0));
-		writel_relaxed(0, priv->io_base + _REG(VIU_OSD2_DIMM_CTRL));
-		writel_bits_relaxed(OSD_PATH_OSD_AXI_SEL_OSD2_AFBCD, 0,
-				    priv->io_base + _REG(OSD_PATH_MISC_CTRL));
-		writel_bits_relaxed(VIU_OSD1_MALI_UNPACK_EN |
-				    OSD_MALI_ALPHA_DIV_EN |
-				    OSD_MALI_ALPHA_DIV_CLK_GATE |
-				    OSD_MALI_ALPHA_MAPPING, 0,
-				    priv->io_base + _REG(VIU_OSD2_MALI_UNPACK_CTRL));
 	}
 
 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM))
 		meson_viu_gxm_disable_osd1_afbc(priv);
 
-	priv->viu.osd[0].enabled = false;
-	priv->viu.osd[0].commit = false;
-	priv->viu.osd[1].enabled = false;
-	priv->viu.osd[1].commit = false;
+	priv->viu.osd1_enabled = false;
+	priv->viu.osd1_commit = false;
 	priv->viu.osd1_interlace = false;
 }

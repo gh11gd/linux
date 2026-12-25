@@ -47,16 +47,15 @@
 #include "xe_sleep.h"
 #include "xe_sriov.h"
 #include "xe_sriov_pf_migration.h"
-#include "xe_tile.h"
 #include "xe_uc.h"
 #include "xe_uc_fw.h"
 #include "xe_wa.h"
+#include "xe_wopcm.h"
 
 static u32 guc_bo_ggtt_addr(struct xe_guc *guc,
 			    struct xe_bo *bo)
 {
-	struct xe_tile *tile = gt_to_tile(guc_to_gt(guc));
-	struct xe_device *xe = tile_to_xe(tile);
+	struct xe_device *xe = guc_to_xe(guc);
 	u32 addr;
 
 	/*
@@ -65,12 +64,10 @@ static u32 guc_bo_ggtt_addr(struct xe_guc *guc,
 	 * might be different for each tile. So, just always ask for the address
 	 * on the target GuC.
 	 */
-	addr = __xe_bo_ggtt_addr(bo, tile->id);
-
-	if (!IS_SRIOV_VF(xe))
-		xe_assert(xe, addr >= xe_tile_wopcm_size(tile));
+	addr = __xe_bo_ggtt_addr(bo, gt_to_tile(guc_to_gt(guc))->id);
 
 	/* GuC addresses above GUC_GGTT_TOP don't map through the GTT */
+	xe_assert(xe, addr >= xe_wopcm_size(guc_to_xe(guc)));
 	xe_assert(xe, addr < GUC_GGTT_TOP);
 	xe_assert(xe, xe_bo_size(bo) <= GUC_GGTT_TOP - addr);
 
@@ -667,16 +664,6 @@ int xe_guc_opt_in_features_enable(struct xe_guc *guc)
 	if (supports_dynamic_ics(guc))
 		klvs[count++] = PREP_GUC_KLV_TAG(OPT_IN_FEATURE_DYNAMIC_INHIBIT_CONTEXT_SWITCH);
 
-	/*
-	 * 64 bit semaphore instruction field check support was added in GuC
-	 * v70.64.0, which maps to compatibility version v1.33.0.
-	 * Only GTs that support 64 bit semaphores (has_sem64) can opt in to
-	 * this feature.
-	 */
-	if ((GUC_SUBMIT_VER(guc) >= MAKE_GUC_VER(1, 33, 0)) &&
-	    guc_to_gt(guc)->info.has_sem64)
-		klvs[count++] = PREP_GUC_KLV_TAG(OPT_IN_FEATURE_SEMAPHORE_INSTRUCTION_FIELDS_CHECK);
-
 	if (count) {
 		xe_assert(xe, count <= OPT_IN_MAX_DWORDS);
 
@@ -763,8 +750,6 @@ static int vf_guc_init_noalloc(struct xe_guc *guc)
 	if (err)
 		return err;
 
-	xe_gt_sriov_vf_check_multi_queue(gt);
-
 	return 0;
 }
 
@@ -793,7 +778,7 @@ int xe_guc_init_noalloc(struct xe_guc *guc)
 	return 0;
 
 out:
-	xe_log_err(gt, GUC, ret, "Early initialization error\n");
+	xe_gt_err(gt, "GuC init failed with %pe\n", ERR_PTR(ret));
 	return ret;
 }
 
@@ -811,12 +796,8 @@ int xe_guc_init(struct xe_guc *guc)
 	if (!xe_uc_fw_is_enabled(&guc->fw))
 		return 0;
 
-	/*
-	 * Disable page reclaim hw assist if GuC FW does not support it
-	 * yet or a hw WA requires disabling it in VF mode.
-	 */
-	if (GUC_SUBMIT_VER(guc) < MAKE_GUC_VER(1, 14, 0) ||
-	    (IS_SRIOV_VF(xe) && XE_GT_WA(gt, 14028709524)))
+	/* Disable page reclaim if GuC FW does not support */
+	if (GUC_SUBMIT_VER(guc) < MAKE_GUC_VER(1, 14, 0))
 		xe->info.has_page_reclaim_hw_assist = false;
 
 	/* Disable indirect_ring_state if missing GuC 70.53+ WA 14025515070. */
@@ -865,7 +846,7 @@ int xe_guc_init(struct xe_guc *guc)
 	return 0;
 
 out:
-	xe_log_err(gt, GUC, ret, "Initialization error\n");
+	xe_gt_err(gt, "GuC init failed with %pe\n", ERR_PTR(ret));
 	return ret;
 }
 
@@ -873,11 +854,7 @@ static int vf_guc_init_post_hwconfig(struct xe_guc *guc)
 {
 	int err;
 
-	err = xe_guc_ct_init_post_hwconfig(&guc->ct);
-	if (err)
-		return err;
-
-	err = xe_guc_submit_init(guc);
+	err = xe_guc_submit_init(guc, xe_gt_sriov_vf_guc_ids(guc_to_gt(guc)));
 	if (err)
 		return err;
 
@@ -906,10 +883,9 @@ static u32 guc_additional_cache_size(struct xe_device *xe)
  */
 int xe_guc_init_post_hwconfig(struct xe_guc *guc)
 {
-	struct xe_device *xe = guc_to_xe(guc);
 	int ret;
 
-	if (IS_SRIOV_VF(xe))
+	if (IS_SRIOV_VF(guc_to_xe(guc)))
 		return vf_guc_init_post_hwconfig(guc);
 
 	ret = xe_guc_realloc_post_hwconfig(guc);
@@ -922,7 +898,19 @@ int xe_guc_init_post_hwconfig(struct xe_guc *guc)
 
 	guc_init_params_post_hwconfig(guc);
 
+	ret = xe_guc_submit_init(guc, ~0);
+	if (ret)
+		return ret;
+
+	ret = xe_guc_db_mgr_init(&guc->dbm, ~0);
+	if (ret)
+		return ret;
+
 	ret = xe_guc_pc_init(&guc->pc);
+	if (ret)
+		return ret;
+
+	ret = xe_guc_rc_init(guc);
 	if (ret)
 		return ret;
 
@@ -931,32 +919,7 @@ int xe_guc_init_post_hwconfig(struct xe_guc *guc)
 		return ret;
 
 	ret = xe_guc_buf_cache_init_with_size(&guc->buf,
-					      guc_additional_cache_size(xe));
-	if (ret)
-		return ret;
-
-	/*
-	 * The GuC keeps accessing its GGTT-mapped buffers until it is reset,
-	 * so move guc_fini_hw() after all GuC allocations above to have the
-	 * reset done before any of them is unpinned and its GGTT PTEs cleared.
-	 * Teardown actions that must run before the reset, either because they
-	 * still talk to the GuC (like GuC RC) or because they stop the CT and
-	 * submission (like GuC submit), must be registered after this point.
-	 */
-	devm_remove_action(xe->drm.dev, guc_fini_hw, guc);
-	ret = devm_add_action_or_reset(xe->drm.dev, guc_fini_hw, guc);
-	if (ret)
-		return ret;
-
-	ret = xe_guc_submit_init(guc);
-	if (ret)
-		return ret;
-
-	ret = xe_guc_db_mgr_init(&guc->dbm, ~0);
-	if (ret)
-		return ret;
-
-	ret = xe_guc_rc_init(guc);
+					      guc_additional_cache_size(guc_to_xe(guc)));
 	if (ret)
 		return ret;
 
@@ -1036,15 +999,15 @@ int xe_guc_reset(struct xe_guc *guc)
 
 	ret = xe_mmio_wait32(mmio, GDRST, GRDOM_GUC, 0, 5000, &gdrst, false);
 	if (ret) {
-		xe_log_err(gt, GUC, ret, "Reset timeout, GDRST=%#x\n", gdrst);
+		xe_gt_err(gt, "GuC reset timed out, GDRST=%#x\n", gdrst);
 		goto err_out;
 	}
 
 	guc_status = xe_mmio_read32(mmio, GUC_STATUS);
 	if (!(guc_status & GS_MIA_IN_RESET)) {
+		xe_gt_err(gt, "GuC status: %#x, MIA core expected to be in reset\n",
+			  guc_status);
 		ret = -EIO;
-		xe_log_err(gt, GUC, ret, "MIA core not in reset, GUC_STATUS=%#x\n",
-			   guc_status);
 		goto err_out;
 	}
 
@@ -1182,8 +1145,8 @@ static void print_load_status_err(struct xe_gt *gt, u32 status)
  * Check GUC_STATUS looking for known terminal states (either completion or
  * failure) of either the microkernel status field or the boot ROM status field.
  *
- * Returns 0 for successful completion, -EBUSY for any intermediate state and
- * other errno values for failure cases.
+ * Returns 1 for successful completion, -1 for failure and 0 for any
+ * intermediate state.
  */
 static int guc_load_done(struct xe_gt *gt, u32 *status, u32 *tries)
 {
@@ -1195,22 +1158,20 @@ static int guc_load_done(struct xe_gt *gt, u32 *status, u32 *tries)
 
 	switch (ukernel) {
 	case XE_GUC_LOAD_STATUS_READY:
-		return 0;
+		return 1;
 	case XE_GUC_LOAD_STATUS_ERROR_DEVID_BUILD_MISMATCH:
 	case XE_GUC_LOAD_STATUS_GUC_PREPROD_BUILD_MISMATCH:
 	case XE_GUC_LOAD_STATUS_ERROR_DEVID_INVALID_GUCTYPE:
 	case XE_GUC_LOAD_STATUS_HWCONFIG_ERROR:
 	case XE_GUC_LOAD_STATUS_BOOTROM_VERSION_MISMATCH:
-		return -ENOEXEC;
 	case XE_GUC_LOAD_STATUS_DPC_ERROR:
 	case XE_GUC_LOAD_STATUS_EXCEPTION:
-		return -EIO;
 	case XE_GUC_LOAD_STATUS_INIT_DATA_INVALID:
 	case XE_GUC_LOAD_STATUS_MPU_DATA_INVALID:
 	case XE_GUC_LOAD_STATUS_INIT_MMIO_SAVE_RESTORE_INVALID:
 	case XE_GUC_LOAD_STATUS_KLV_WORKAROUND_INIT_ERROR:
 	case XE_GUC_LOAD_STATUS_INVALID_FTR_FLAG:
-		return -EINVAL;
+		return -1;
 	}
 
 	switch (bootrom) {
@@ -1224,7 +1185,7 @@ static int guc_load_done(struct xe_gt *gt, u32 *status, u32 *tries)
 	case XE_BOOTROM_STATUS_MPUMAP_INCORRECT:
 	case XE_BOOTROM_STATUS_EXCEPTION:
 	case XE_BOOTROM_STATUS_PROD_KEY_CHECK_FAILURE:
-		return -ENOEXEC;
+		return -1;
 	}
 
 	if (++*tries >= 100) {
@@ -1237,7 +1198,7 @@ static int guc_load_done(struct xe_gt *gt, u32 *status, u32 *tries)
 			  *status, ukernel, bootrom);
 	}
 
-	return -EBUSY;
+	return 0;
 }
 
 static int guc_wait_ucode(struct xe_guc *guc)
@@ -1253,21 +1214,21 @@ static int guc_wait_ucode(struct xe_guc *guc)
 	before_freq = xe_guc_pc_get_act_freq(guc_pc);
 	before = ktime_get();
 
-	ret = poll_timeout_us(load_result = guc_load_done(gt, &status, &tries),
-			      load_result != -EBUSY, 10 * USEC_PER_MSEC,
+	ret = poll_timeout_us(load_result = guc_load_done(gt, &status, &tries), load_result,
+			      10 * USEC_PER_MSEC,
 			      GUC_LOAD_TIMEOUT_SEC * USEC_PER_SEC, false);
 
 	delta_ms = ktime_to_ms(ktime_sub(ktime_get(), before));
 	act_freq = xe_guc_pc_get_act_freq(guc_pc);
 	cur_freq = xe_guc_pc_get_cur_freq_fw(guc_pc);
 
-	if (ret || load_result) {
-		xe_log_err(gt, GUC, ret ?: load_result,
-			   "Load failed, GUC_STATUS=%#x, time = %lldms, freq = %uMHz (req %uMHz)\n",
-			   status, delta_ms, act_freq, cur_freq);
+	if (ret || load_result <= 0) {
+		xe_gt_err(gt, "load failed: status = 0x%08X, time = %lldms, freq = %dMHz (req %dMHz)\n",
+			  status, delta_ms, xe_guc_pc_get_act_freq(guc_pc),
+			  xe_guc_pc_get_cur_freq_fw(guc_pc));
 		print_load_status_err(gt, status);
 
-		return ret ?: load_result;
+		return -EPROTO;
 	}
 
 	if (delta_ms > GUC_LOAD_TIME_WARN_MSEC) {
@@ -1501,7 +1462,7 @@ int xe_guc_suspend(struct xe_guc *guc)
 
 	ret = xe_guc_softreset(guc);
 	if (ret) {
-		xe_log_err(gt, GUC, ret, "Suspend aborted\n");
+		xe_gt_err(gt, "GuC suspend failed: %pe\n", ERR_PTR(ret));
 		return ret;
 	}
 
@@ -1765,35 +1726,6 @@ void xe_guc_sanitize(struct xe_guc *guc)
 	xe_guc_submit_disable(guc);
 }
 
-/**
- * xe_guc_flr_prepare() - Prepare GuC for FLR
- * @guc: The GuC object
- *
- * Stop GuC submission and tear down exec queues.
- */
-void xe_guc_flr_prepare(struct xe_guc *guc)
-{
-	if (!xe_device_uc_enabled(guc_to_xe(guc)))
-		return;
-
-	xe_guc_submit_stop(guc);
-	xe_guc_submit_pause_abort(guc);
-}
-
-/**
- * xe_guc_reinit() - Re-initialize GuC after FLR
- * @guc: The GuC object
- *
- * Returns: 0 on success, negative error code otherwise.
- */
-int xe_guc_reinit(struct xe_guc *guc)
-{
-	if (!xe_uc_fw_is_loadable(&guc->fw))
-		return 0;
-
-	return xe_uc_fw_reinit(&guc->fw);
-}
-
 int xe_guc_reset_prepare(struct xe_guc *guc)
 {
 	return xe_guc_submit_reset_prepare(guc);
@@ -1820,21 +1752,6 @@ void xe_guc_stop(struct xe_guc *guc)
 int xe_guc_start(struct xe_guc *guc)
 {
 	return xe_guc_submit_start(guc);
-}
-
-/**
- * xe_guc_resume_early() - Early init for GuC resume
- * @guc: the guc object
- *
- * GuC init after a suspend cycle
- */
-void xe_guc_resume_early(struct xe_guc *guc)
-{
-	struct xe_device *xe = guc_to_xe(guc);
-
-	/* clear the g2g buffer which is marked as NORESTORE during alloc */
-	if (guc->g2g.bo && guc->g2g.owned)
-		xe_map_memset(xe, &guc->g2g.bo->vmap, 0, 0, xe_bo_size(guc->g2g.bo));
 }
 
 /**
@@ -1913,13 +1830,13 @@ int xe_guc_print_info(struct xe_guc *guc, struct drm_printer *p)
 }
 
 /**
- * xe_guc_wedge_declare() - Declare GuC wedged
+ * xe_guc_declare_wedged() - Declare GuC wedged
  * @guc: the GuC object
  *
  * Wedge the GuC which stops all submission, saves desired debug state, and
  * cleans up anything which could timeout.
  */
-void xe_guc_wedge_declare(struct xe_guc *guc)
+void xe_guc_declare_wedged(struct xe_guc *guc)
 {
 	xe_gt_assert(guc_to_gt(guc), guc_to_xe(guc)->wedged.mode);
 

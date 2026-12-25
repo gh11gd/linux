@@ -192,8 +192,7 @@ static void tidss_crtc_atomic_flush(struct drm_crtc *crtc,
 		return;
 
 	/* Write vp properties to HW if needed. */
-	dispc_vp_setup(tidss->dispc, tcrtc->hw_videoport, crtc->state, false,
-		       tcrtc->dpi_output);
+	dispc_vp_setup(tidss->dispc, tcrtc->hw_videoport, crtc->state, false);
 
 	/* Update plane positions if needed. */
 	tidss_crtc_position_planes(tidss, crtc, old_crtc_state, false);
@@ -236,8 +235,7 @@ static void tidss_crtc_atomic_enable(struct drm_crtc *crtc,
 	if (r != 0)
 		return;
 
-	dispc_vp_setup(tidss->dispc, tcrtc->hw_videoport, crtc->state, true,
-		       tcrtc->dpi_output);
+	dispc_vp_setup(tidss->dispc, tcrtc->hw_videoport, crtc->state, true);
 	tidss_crtc_position_planes(tidss, crtc, old_state, true);
 
 	/* Turn vertical blanking interrupt reporting on. */
@@ -403,15 +401,6 @@ static void tidss_crtc_destroy(struct drm_crtc *crtc)
 	kfree(tcrtc);
 }
 
-static void tidss_crtc_atomic_print_state(struct drm_printer *p,
-					  const struct drm_crtc_state *state)
-{
-	const struct tidss_crtc_state *tstate = to_tidss_crtc_state(state);
-
-	drm_printf_indent(p, 1, "bus_format=0x%08x\n", tstate->bus_format);
-	drm_printf_indent(p, 1, "bus_flags=0x%08x\n", tstate->bus_flags);
-}
-
 static const struct drm_crtc_funcs tidss_crtc_funcs = {
 	.destroy = tidss_crtc_destroy,
 	.set_config = drm_atomic_helper_set_config,
@@ -419,15 +408,13 @@ static const struct drm_crtc_funcs tidss_crtc_funcs = {
 	.atomic_create_state = tidss_crtc_create_state,
 	.atomic_duplicate_state = tidss_crtc_duplicate_state,
 	.atomic_destroy_state = tidss_crtc_destroy_state,
-	.atomic_print_state = tidss_crtc_atomic_print_state,
 	.enable_vblank = tidss_crtc_enable_vblank,
 	.disable_vblank = tidss_crtc_disable_vblank,
 };
 
 struct tidss_crtc *tidss_crtc_create(struct tidss_device *tidss,
 				     u32 hw_videoport,
-				     struct drm_plane *primary,
-				     bool dpi_output)
+				     struct drm_plane *primary)
 {
 	struct tidss_crtc *tcrtc;
 	struct drm_crtc *crtc;
@@ -440,7 +427,6 @@ struct tidss_crtc *tidss_crtc_create(struct tidss_device *tidss,
 		return ERR_PTR(-ENOMEM);
 
 	tcrtc->hw_videoport = hw_videoport;
-	tcrtc->dpi_output = dpi_output;
 	init_completion(&tcrtc->framedone_completion);
 
 	crtc =  &tcrtc->crtc;

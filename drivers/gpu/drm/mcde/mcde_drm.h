@@ -93,6 +93,7 @@ struct mcde {
 	/* Locks the MCDE FIFO control register A and B */
 	spinlock_t fifo_crx1_lock;
 
+	struct regulator *epod;
 	struct regulator *vana;
 };
 

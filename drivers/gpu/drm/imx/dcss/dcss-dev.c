@@ -70,45 +70,45 @@ static int dcss_submodules_init(struct dcss_dev *dcss)
 
 	ret = dcss_blkctl_init(dcss, base_addr + devtype->blkctl_ofs);
 	if (ret)
-		goto err_clocks;
+		return ret;
 
 	ret = dcss_ctxld_init(dcss, base_addr + devtype->ctxld_ofs);
 	if (ret)
-		goto err_clocks;
+		goto ctxld_err;
 
 	ret = dcss_dtg_init(dcss, base_addr + devtype->dtg_ofs);
 	if (ret)
-		goto err_ctxld;
+		goto dtg_err;
 
 	ret = dcss_ss_init(dcss, base_addr + devtype->ss_ofs);
 	if (ret)
-		goto err_dtg;
+		goto ss_err;
 
 	ret = dcss_dpr_init(dcss, base_addr + devtype->dpr_ofs);
 	if (ret)
-		goto err_ss;
+		goto dpr_err;
 
 	ret = dcss_scaler_init(dcss, base_addr + devtype->scaler_ofs);
 	if (ret)
-		goto err_dpr;
+		goto scaler_err;
 
 	dcss_clocks_disable(dcss);
 
 	return 0;
 
-err_dpr:
+scaler_err:
 	dcss_dpr_exit(dcss->dpr);
 
-err_ss:
+dpr_err:
 	dcss_ss_exit(dcss->ss);
 
-err_dtg:
+ss_err:
 	dcss_dtg_exit(dcss->dtg);
 
-err_ctxld:
+dtg_err:
 	dcss_ctxld_exit(dcss->ctxld);
 
-err_clocks:
+ctxld_err:
 	dcss_clocks_disable(dcss);
 
 	return ret;
@@ -253,9 +253,7 @@ static int dcss_dev_suspend(struct device *dev)
 	struct drm_device *ddev = dcss_drv_dev_to_drm(dev);
 	int ret;
 
-	ret = drm_mode_config_helper_suspend(ddev);
-	if (ret)
-		return ret;
+	drm_mode_config_helper_suspend(ddev);
 
 	if (pm_runtime_suspended(dev))
 		return 0;

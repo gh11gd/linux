@@ -34,7 +34,7 @@ impl PfApi<'_> {
 
         dev_info!(
             pf.pdev,
-            "Handle PF request {} from VF {}.\n",
+            "Handle PF request {} from VF devfn {:#x}.\n",
             request,
             vf.dev_id()
         );

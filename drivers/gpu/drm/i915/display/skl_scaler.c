@@ -276,9 +276,9 @@ int skl_update_scaler_crtc(struct intel_crtc_state *crtc_state)
 	if (ret)
 		return ret;
 
-	if (crtc_state->pfit.enabled) {
-		width = drm_rect_width(&crtc_state->pfit.dst);
-		height = drm_rect_height(&crtc_state->pfit.dst);
+	if (crtc_state->pch_pfit.enabled) {
+		width = drm_rect_width(&crtc_state->pch_pfit.dst);
+		height = drm_rect_height(&crtc_state->pch_pfit.dst);
 	} else {
 		width = pipe_mode->crtc_hdisplay;
 		height = pipe_mode->crtc_vdisplay;
@@ -289,7 +289,7 @@ int skl_update_scaler_crtc(struct intel_crtc_state *crtc_state)
 				 drm_rect_width(&crtc_state->pipe_src),
 				 drm_rect_height(&crtc_state->pipe_src),
 				 width, height, NULL, 0,
-				 crtc_state->pfit.enabled);
+				 crtc_state->pch_pfit.enabled);
 }
 
 /**
@@ -334,24 +334,25 @@ static bool scaler_has_casf(struct intel_display *display, int scaler_id)
 
 static int intel_allocate_scaler(struct intel_crtc_scaler_state *scaler_state,
 				 struct intel_crtc *crtc,
+				 struct intel_plane_state *plane_state,
 				 bool casf_scaler)
 {
 	struct intel_display *display = to_intel_display(crtc);
-	int scaler_id;
+	int i;
 
-	for (scaler_id = 0; scaler_id < crtc->num_scalers; scaler_id++) {
-		if (scaler_state->scalers[scaler_id].in_use)
+	for (i = 0; i < crtc->num_scalers; i++) {
+		if (scaler_state->scalers[i].in_use)
 			continue;
 
-		if (casf_scaler && !scaler_has_casf(display, scaler_id))
+		if (casf_scaler && !scaler_has_casf(display, i))
 			continue;
 
-		scaler_state->scalers[scaler_id].in_use = true;
+		scaler_state->scalers[i].in_use = true;
 
-		return scaler_id;
+		return i;
 	}
 
-	return -EINVAL;
+	return -1;
 }
 
 static void
@@ -405,7 +406,7 @@ static int intel_atomic_setup_scaler(struct intel_crtc_state *crtc_state,
 	int vscale = 0;
 
 	if (*scaler_id < 0)
-		*scaler_id = intel_allocate_scaler(scaler_state, crtc, casf_scaler);
+		*scaler_id = intel_allocate_scaler(scaler_state, crtc, plane_state, casf_scaler);
 
 	if (drm_WARN(display->drm, *scaler_id < 0,
 		     "Cannot find scaler for %s:%d\n", name, idx))
@@ -481,7 +482,7 @@ static int intel_atomic_setup_scaler(struct intel_crtc_state *crtc_state,
 		}
 	}
 
-	if (crtc_state->pfit.enabled) {
+	if (crtc_state->pch_pfit.enabled) {
 		struct drm_rect src;
 		int max_hscale, max_vscale;
 
@@ -502,9 +503,9 @@ static int intel_atomic_setup_scaler(struct intel_crtc_state *crtc_state,
 			max_vscale = 0x10000;
 		}
 
-		hscale = drm_rect_calc_hscale(&src, &crtc_state->pfit.dst,
+		hscale = drm_rect_calc_hscale(&src, &crtc_state->pch_pfit.dst,
 					      0, max_hscale);
-		vscale = drm_rect_calc_vscale(&src, &crtc_state->pfit.dst,
+		vscale = drm_rect_calc_vscale(&src, &crtc_state->pch_pfit.dst,
 					      0, max_vscale);
 
 		if (hscale < 0 || vscale < 0) {
@@ -512,7 +513,7 @@ static int intel_atomic_setup_scaler(struct intel_crtc_state *crtc_state,
 				    "Scaler %d doesn't support required pipe scaling\n",
 				    *scaler_id);
 			drm_rect_debug_print("src: ", &src, true);
-			drm_rect_debug_print("dst: ", &crtc_state->pfit.dst, false);
+			drm_rect_debug_print("dst: ", &crtc_state->pch_pfit.dst, false);
 
 			return -EINVAL;
 		}
@@ -541,7 +542,7 @@ static int setup_crtc_scaler(struct intel_atomic_state *state,
 					 hweight32(scaler_state->scaler_users),
 					 crtc, "CRTC", crtc->base.base.id,
 					 NULL, &scaler_state->scaler_id,
-					 crtc_state->pfit.casf.enable);
+					 crtc_state->pch_pfit.casf.enable);
 }
 
 static int setup_plane_scaler(struct intel_atomic_state *state,
@@ -759,12 +760,12 @@ static void skl_scaler_setup_filter(struct intel_display *display,
 
 static u32 casf_sharpness_ctl(const struct intel_crtc_state *crtc_state)
 {
-	if (!crtc_state->pfit.casf.enable)
+	if (!crtc_state->pch_pfit.casf.enable)
 		return 0;
 
 	return FILTER_EN |
-		FILTER_STRENGTH(crtc_state->pfit.casf.strength) |
-		crtc_state->pfit.casf.win_size;
+		FILTER_STRENGTH(crtc_state->pch_pfit.casf.strength) |
+		crtc_state->pch_pfit.casf.win_size;
 }
 
 void skl_pfit_enable(const struct intel_crtc_state *crtc_state)
@@ -773,7 +774,7 @@ void skl_pfit_enable(const struct intel_crtc_state *crtc_state)
 	struct intel_crtc *crtc = to_intel_crtc(crtc_state->uapi.crtc);
 	const struct intel_crtc_scaler_state *scaler_state =
 		&crtc_state->scaler_state;
-	const struct drm_rect *dst = &crtc_state->pfit.dst;
+	const struct drm_rect *dst = &crtc_state->pch_pfit.dst;
 	u16 uv_rgb_hphase, uv_rgb_vphase;
 	enum pipe pipe = crtc->pipe;
 	int width = drm_rect_width(dst);
@@ -785,7 +786,7 @@ void skl_pfit_enable(const struct intel_crtc_state *crtc_state)
 	int id;
 	u32 ps_ctrl;
 
-	if (!crtc_state->pfit.enabled)
+	if (!crtc_state->pch_pfit.enabled)
 		return;
 
 	if (drm_WARN_ON(display->drm,
@@ -809,11 +810,11 @@ void skl_pfit_enable(const struct intel_crtc_state *crtc_state)
 
 	ps_ctrl = PS_SCALER_EN | PS_BINDING_PIPE | scaler_state->scalers[id].mode |
 		skl_scaler_get_filter_select(crtc_state->hw.scaling_filter,
-					     crtc_state->pfit.casf.enable);
+					     crtc_state->pch_pfit.casf.enable);
 
 	trace_intel_pipe_scaler_update_arm(crtc, id, x, y, width, height);
 
-	if (crtc_state->pfit.casf.enable)
+	if (crtc_state->pch_pfit.casf.enable)
 		intel_casf_setup(crtc_state);
 	else
 		skl_scaler_setup_filter(display, NULL, pipe, id, 0,
@@ -848,7 +849,7 @@ static int skl_pipe_scaler_get_hw_state(struct intel_crtc_state *crtc_state)
 			return scaler_id;
 	}
 
-	return -EINVAL;
+	return -1;
 }
 
 void
@@ -976,12 +977,12 @@ void skl_scaler_get_config(struct intel_crtc_state *crtc_state)
 	if (scaler_has_casf(display, scaler_id))
 		intel_casf_sharpness_get_config(crtc_state);
 
-	crtc_state->pfit.enabled = true;
+	crtc_state->pch_pfit.enabled = true;
 
 	pos = intel_de_read(display, SKL_PS_WIN_POS(crtc->pipe, scaler_id));
 	size = intel_de_read(display, SKL_PS_WIN_SZ(crtc->pipe, scaler_id));
 
-	drm_rect_init(&crtc_state->pfit.dst,
+	drm_rect_init(&crtc_state->pch_pfit.dst,
 		      REG_FIELD_GET(PS_WIN_XPOS_MASK, pos),
 		      REG_FIELD_GET(PS_WIN_YPOS_MASK, pos),
 		      REG_FIELD_GET(PS_WIN_XSIZE_MASK, size),
@@ -997,7 +998,7 @@ void adl_scaler_ecc_mask(const struct intel_crtc_state *crtc_state)
 {
 	struct intel_display *display = to_intel_display(crtc_state);
 
-	if (!crtc_state->pfit.enabled)
+	if (!crtc_state->pch_pfit.enabled)
 		return;
 
 	intel_de_write(display, XELPD_DISPLAY_ERR_FATAL_MASK, ~0);
@@ -1055,7 +1056,7 @@ unsigned int skl_scaler_2nd_prefill_lines(const struct intel_crtc_state *crtc_st
 		&crtc_state->scaler_state;
 	int num_scalers = hweight32(scaler_state->scaler_users);
 
-	if (num_scalers > 1 && crtc_state->pfit.enabled)
+	if (num_scalers > 1 && crtc_state->pch_pfit.enabled)
 		return 4 << 16;
 
 	return 0;

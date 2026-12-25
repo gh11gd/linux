@@ -30,9 +30,7 @@ Nodes
 =====
 
 Nodes are logical abstractions representing an error type or error source within
-the device. Each node has a type, such as error counter or retired pages.
-Retired-pages nodes list the memory pages that the device has taken out of
-service, with their address, size and status.
+the device. Currently, only error counter nodes is supported.
 
 Drivers are responsible for registering and unregistering nodes via the
 `drm_ras_node_register()` and `drm_ras_node_unregister()` APIs.
@@ -63,10 +61,6 @@ User space tools can:
   ``node-id`` and ``error-id`` as parameters.
 * Set specific error counter threshold with the ``set-error-threshold`` command, using
   ``node-id``, ``error-id`` and ``error-threshold`` as parameters.
-* List the retired pages of a node with the ``get-retired-pages`` command, using
-  ``node-id`` as a parameter.
-* Query the maximum number of pages a node can retire with the
-  ``get-retired-pages-info`` command, using ``node-id`` as a parameter.
 
 YAML-based Interface
 --------------------
@@ -156,18 +150,3 @@ Example: Set error threshold of a given counter
 
     sudo ynl --family drm_ras --do set-error-threshold --json '{"node-id":0, "error-id":1, "error-threshold":8}'
     None
-
-Example: List the retired pages of a given node
-
-.. code-block:: bash
-
-    sudo ynl --family drm_ras --dump get-retired-pages --json '{"node-id":2}'
-    [{'address': 12806983680, 'size': 4096, 'status': 'retired'},
-     {'address': 12806987776, 'size': 4096, 'status': 'retired'}]
-
-Example: Query the maximum number of retired pages of a given node
-
-.. code-block:: bash
-
-    sudo ynl --family drm_ras --do get-retired-pages-info --json '{"node-id":2}'
-    {'max-pages': 64}

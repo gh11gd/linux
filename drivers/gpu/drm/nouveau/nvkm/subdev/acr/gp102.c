@@ -74,8 +74,7 @@ gp102_acr_wpr_build_lsb(struct nvkm_acr *acr, struct nvkm_acr_lsfw *lsfw)
 }
 
 int
-gp102_acr_wpr_build_(struct nvkm_acr *acr, struct nvkm_acr_lsf *rtos,
-		     enum nvkm_acr_lsf_id bootstrap_owner)
+gp102_acr_wpr_build(struct nvkm_acr *acr, struct nvkm_acr_lsf *rtos)
 {
 	struct nvkm_acr_lsfw *lsfw;
 	u32 offset = 0;
@@ -87,7 +86,7 @@ gp102_acr_wpr_build_(struct nvkm_acr *acr, struct nvkm_acr_lsf *rtos,
 		struct wpr_header_v1 hdr = {
 			.falcon_id = lsfw->id,
 			.lsb_offset = lsfw->offset.lsb,
-			.bootstrap_owner = bootstrap_owner,
+			.bootstrap_owner = NVKM_ACR_LSF_SEC2,
 			.lazy_bootstrap = rtos && lsfw->id != rtos->id,
 			.bin_version = sig->version,
 			.status = WPR_HEADER_V1_STATUS_COPY,
@@ -114,12 +113,6 @@ gp102_acr_wpr_build_(struct nvkm_acr *acr, struct nvkm_acr_lsf *rtos,
 	/* Finalise WPR. */
 	nvkm_wo32(acr->wpr, offset, WPR_HEADER_V1_FALCON_ID_INVALID);
 	return 0;
-}
-
-int
-gp102_acr_wpr_build(struct nvkm_acr *acr, struct nvkm_acr_lsf *rtos)
-{
-	return gp102_acr_wpr_build_(acr, rtos, NVKM_ACR_LSF_SEC2);
 }
 
 int

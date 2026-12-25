@@ -31,10 +31,9 @@
 void dcn20_log_color_state(struct dc *dc,
 			   struct dc_log_buffer_ctx *log_ctx);
 bool dcn20_set_blend_lut(
-	struct dpp *dpp, const struct dc_transfer_func *blend_func);
+	struct dpp *dpp, struct dc_plane_state *plane_state);
 bool dcn20_set_shaper_3dlut(
-	struct dpp *dpp, const struct dc_transfer_func *shaper_func,
-	const struct dc_3dlut *lut3d_func);
+	struct dpp *dpp, struct dc_plane_state *plane_state);
 void dcn20_program_front_end_for_ctx(
 		struct dc *dc,
 		struct dc_state *context);
@@ -108,15 +107,12 @@ void dcn20_enable_power_gating_plane(
 	bool enable);
 void dcn20_dpp_pg_control(
 		struct dce_hwseq *hws,
-		struct dpp *dpp,
-		bool power_on,
-		bool disable_power_gate);
+		unsigned int dpp_inst,
+		bool power_on);
 void dcn20_hubp_pg_control(
 		struct dce_hwseq *hws,
 		unsigned int hubp_inst,
-		bool power_on,
-		bool disable_power_gate,
-		bool ignore_pg);
+		bool power_on);
 void dcn20_program_triple_buffer(
 	struct hubp *hubp,
 	bool enable_triple_buffer);

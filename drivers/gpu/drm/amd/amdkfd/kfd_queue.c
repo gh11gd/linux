@@ -468,8 +468,6 @@ static u32 kfd_get_hwreg_size_per_cu(u32 gfxv)
 
 	if (gfxv == 120500 || gfxv == 120501)
 		hwreg_size = 0x8000;
-	else if (gfxv == 130100)
-		hwreg_size = 0x4000;
 
 	return hwreg_size;
 }
@@ -478,7 +476,7 @@ static u32 kfd_get_lds_size_per_cu(u32 gfxv, struct kfd_node_properties *props)
 {
 	u32 lds_size = 0x10000;
 
-	if (gfxv == 90500 || gfxv == 120500 || gfxv == 120501 || gfxv == 130100)
+	if (gfxv == 90500 || gfxv == 120500 || gfxv == 120501)
 		lds_size = props->lds_size_in_kb << 10;
 
 	return lds_size;
@@ -495,8 +493,6 @@ static u32 get_num_waves(struct kfd_node_properties *props, u32 gfxv, u32 cu_num
 		wave_num = cu_num * 32;
 	else if (gfxv <= 120501)
 		wave_num = cu_num * 64;
-	else if (gfxv == 130100)
-		wave_num = cu_num * 32;
 
 	WARN_ON(wave_num == 0);
 

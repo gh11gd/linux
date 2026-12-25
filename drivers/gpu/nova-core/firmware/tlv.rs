@@ -4,21 +4,14 @@
 use kernel::{
     device,
     firmware,
-    fmt,
-    num::casts::{
-        FromSafeCast,
-        IntoSafeCast, //
-    },
     prelude::*,
     str::CString, //
 };
 
-use crate::gpu;
-
-/// Returns the path of `file` in `chipset`'s GSP firmware directory.
-fn gsp_firmware_path(chipset: gpu::Chipset, file: fmt::Arguments<'_>) -> Result<CString> {
-    CString::try_from_fmt(fmt!("nvidia/{}/gsp/{}", chipset.name(), file))
-}
+use crate::{
+    gpu,
+    num::*, //
+};
 
 /// Requests the GPU firmware TLV `name` suitable for `chipset`.
 pub(crate) fn request_tlv(
@@ -26,7 +19,9 @@ pub(crate) fn request_tlv(
     chipset: gpu::Chipset,
     name: &str,
 ) -> Result<firmware::Firmware> {
-    let filename = gsp_firmware_path(chipset, fmt!("{name}.tlv"))?;
+    let chip_name = chipset.name();
+
+    let filename = CString::try_from_fmt(fmt!("nvidia/{chip_name}/gsp/{name}.tlv"))?;
 
     dev_dbg!(dev, "loading firmware image {:?}\n", &filename);
 
@@ -56,7 +51,7 @@ impl TlvBlockHeader {
             return None;
         }
         let len_arr = <[u8; 4]>::try_from(hdr.get(4..Self::SIZE)?).ok()?;
-        let length = u32::from_le_bytes(len_arr).into_safe_cast();
+        let length = u32_as_usize(u32::from_le_bytes(len_arr));
         Some(Self { tag, length })
     }
 }
@@ -203,45 +198,15 @@ impl<'a> Tlv<'a> {
         self.iter().find(|b| b.tag == *tag).ok_or(EINVAL)
     }
 
-    /// Loads the file that the `FILE` tag names from `chipset`'s GSP firmware directory.
-    ///
-    /// The `SIZE` tag gives the file's length, and the returned buffer is that long.
-    ///
-    /// # Errors
-    ///
-    /// - `EINVAL` if `FILE` or `SIZE` is absent, or `FILE` does not hold a valid string.
-    /// - `ENODATA` if `SIZE` is zero.
-    /// - `ENOMEM` if the buffer cannot be allocated.
-    ///
-    /// Errors from the firmware request are propagated as-is.
-    pub(crate) fn load_file(
-        &self,
-        dev: &device::Device,
-        chipset: gpu::Chipset,
-    ) -> Result<VVec<u8>> {
-        let file = self.get_string(b"FILE")?;
-        let path = gsp_firmware_path(chipset, fmt!("{file}"))?;
-
-        let size = usize::from_safe_cast(self.get_u32(b"SIZE")?);
-        if size == 0 {
-            return Err(ENODATA);
-        }
-
-        let mut data = VVec::zeroed(size, GFP_KERNEL)?;
-        firmware::request_into_buf(&path, dev, data.as_mut_slice())?;
-
-        Ok(data)
-    }
-
     /// Return a slice of bytes.
     ///
-    /// Returns `ENODATA` if the value is empty.
+    /// Returns `EINVAL` if the value is empty.
     pub(crate) fn get_bytes(&self, tag: &[u8; 4]) -> Result<&'a [u8]> {
         let tlv = self.find(tag)?;
 
         // Treat empty value as an error, to avoid trying to parse nothing.
         if tlv.value.is_empty() {
-            return Err(ENODATA);
+            return Err(EINVAL); // TODO: Use ENODATA once available.
         }
 
         Ok(tlv.value)

@@ -17,12 +17,9 @@
 #include <linux/soc/amlogic/meson-canvas.h>
 
 #include <drm/clients/drm_client_setup.h>
-#include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fbdev_dma.h>
-#include <drm/drm_fourcc.h>
-#include <drm/drm_framebuffer.h>
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_modeset_helper_vtables.h>
@@ -61,105 +58,14 @@
  * - Powering Up HDMI controller and PHY
  */
 
-static const struct drm_framebuffer_funcs meson_afbc_fb_funcs = {
-	.destroy = drm_gem_fb_destroy,
-	.create_handle = drm_gem_fb_create_handle,
-};
-
-static struct drm_framebuffer *
-meson_fb_create(struct drm_device *dev, struct drm_file *file,
-		const struct drm_format_info *info,
-		const struct drm_mode_fb_cmd2 *mode_cmd)
-{
-	struct drm_afbc_framebuffer *afbc;
-	int ret;
-
-	if (!drm_is_afbc(mode_cmd->modifier[0]))
-		return drm_gem_fb_create(dev, file, info, mode_cmd);
-
-	if (info->num_planes != 1)
-		return ERR_PTR(-EINVAL);
-
-	afbc = kzalloc_obj(*afbc);
-	if (!afbc)
-		return ERR_PTR(-ENOMEM);
-
-	ret = drm_gem_fb_prepare(dev, &afbc->base, file, info, mode_cmd);
-	if (ret)
-		goto err_free_fb;
-
-	ret = drm_gem_fb_afbc_init(dev, info, mode_cmd, afbc);
-	if (ret)
-		goto err_put_obj;
-
-	if ((u64)afbc->offset + afbc->afbc_size > afbc->base.obj[0]->size) {
-		ret = -EINVAL;
-		goto err_put_obj;
-	}
-
-	ret = drm_framebuffer_init(dev, &afbc->base, &meson_afbc_fb_funcs);
-	if (ret)
-		goto err_put_obj;
-
-	return &afbc->base;
-
-err_put_obj:
-	drm_gem_object_put(afbc->base.obj[0]);
-err_free_fb:
-	kfree(afbc);
-	return ERR_PTR(ret);
-}
-
-static int meson_atomic_commit(struct drm_device *dev,
-			       struct drm_atomic_commit *state, bool nonblock)
-{
-	struct drm_crtc_state *old, *new;
-	struct drm_crtc *crtc;
-	int i, ret;
-
-	/* A running CRTC has one register cache and one pending event. */
-	for_each_oldnew_crtc_in_state(state, crtc, old, new, i) {
-		if (!old->active || drm_atomic_crtc_needs_modeset(new) ||
-		    !old->commit || completion_done(&old->commit->flip_done))
-			continue;
-
-		if (nonblock)
-			return -EBUSY;
-
-		/* Input fences can delay programming the previous flip. */
-		ret = wait_for_completion_interruptible(&old->commit->hw_done);
-		if (ret)
-			return ret;
-
-		ret = drm_crtc_commit_wait(old->commit);
-		if (ret)
-			return ret;
-	}
-
-	return drm_atomic_helper_commit(dev, state, nonblock);
-}
-
 static const struct drm_mode_config_funcs meson_mode_config_funcs = {
 	.atomic_check        = drm_atomic_helper_check,
-	.atomic_commit       = meson_atomic_commit,
-	.fb_create           = meson_fb_create,
+	.atomic_commit       = drm_atomic_helper_commit,
+	.fb_create           = drm_gem_fb_create,
 };
 
-static void meson_atomic_commit_tail(struct drm_atomic_commit *state)
-{
-	struct drm_device *dev = state->dev;
-
-	drm_atomic_helper_commit_modeset_disables(dev, state);
-	drm_atomic_helper_commit_modeset_enables(dev, state);
-	drm_atomic_helper_commit_planes(dev, state, DRM_PLANE_COMMIT_ACTIVE_ONLY);
-	drm_atomic_helper_fake_vblank(state);
-	drm_atomic_helper_commit_hw_done(state);
-	drm_atomic_helper_wait_for_flip_done(dev, state);
-	drm_atomic_helper_cleanup_planes(dev, state);
-}
-
 static const struct drm_mode_config_helper_funcs meson_mode_config_helpers = {
-	.atomic_commit_tail = meson_atomic_commit_tail,
+	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
 };
 
 static irqreturn_t meson_irq(int irq, void *arg)
@@ -341,17 +247,12 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 		goto free_drm;
 	}
 
-	ret = meson_canvas_alloc(priv->canvas, &priv->canvas_id_osd[0]);
+	ret = meson_canvas_alloc(priv->canvas, &priv->canvas_id_osd1);
 	if (ret)
 		goto free_drm;
-	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A)) {
-		ret = meson_canvas_alloc(priv->canvas, &priv->canvas_id_osd[1]);
-		if (ret)
-			goto free_canvas_osd1;
-	}
 	ret = meson_canvas_alloc(priv->canvas, &priv->canvas_id_vd1_0);
 	if (ret)
-		goto free_canvas_osd2;
+		goto free_canvas_osd1;
 	ret = meson_canvas_alloc(priv->canvas, &priv->canvas_id_vd1_1);
 	if (ret)
 		goto free_canvas_vd1_0;
@@ -427,18 +328,13 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 			goto exit_afbcd;
 	}
 
-	ret = meson_plane_create(priv, 0);
+	ret = meson_plane_create(priv);
 	if (ret)
 		goto exit_afbcd;
 
 	ret = meson_overlay_create(priv);
 	if (ret)
 		goto exit_afbcd;
-	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A)) {
-		ret = meson_plane_create(priv, 1);
-		if (ret)
-			goto exit_afbcd;
-	}
 
 	ret = meson_crtc_create(priv);
 	if (ret)
@@ -448,9 +344,7 @@ static int meson_drv_bind_master(struct device *dev, bool has_components)
 	if (ret)
 		goto exit_afbcd;
 
-	ret = drm_mode_config_create_initial_state(drm);
-	if (ret)
-		goto uninstall_irq;
+	drm_mode_config_reset(drm);
 
 	drm_kms_helper_poll_init(drm);
 
@@ -475,11 +369,8 @@ free_canvas_vd1_1:
 	meson_canvas_free(priv->canvas, priv->canvas_id_vd1_1);
 free_canvas_vd1_0:
 	meson_canvas_free(priv->canvas, priv->canvas_id_vd1_0);
-free_canvas_osd2:
-	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A))
-		meson_canvas_free(priv->canvas, priv->canvas_id_osd[1]);
 free_canvas_osd1:
-	meson_canvas_free(priv->canvas, priv->canvas_id_osd[0]);
+	meson_canvas_free(priv->canvas, priv->canvas_id_osd1);
 free_drm:
 	drm_dev_put(drm);
 
@@ -503,20 +394,17 @@ static void meson_drv_unbind(struct device *dev)
 	struct meson_drm *priv = dev_get_drvdata(dev);
 	struct drm_device *drm = priv->drm;
 
-	drm_dev_unregister(drm);
-	drm_kms_helper_poll_fini(drm);
-	drm_atomic_helper_shutdown(drm);
-	free_irq(priv->vsync_irq, drm);
-
 	if (priv->canvas) {
-		meson_canvas_free(priv->canvas, priv->canvas_id_osd[0]);
-		if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A))
-			meson_canvas_free(priv->canvas, priv->canvas_id_osd[1]);
+		meson_canvas_free(priv->canvas, priv->canvas_id_osd1);
 		meson_canvas_free(priv->canvas, priv->canvas_id_vd1_0);
 		meson_canvas_free(priv->canvas, priv->canvas_id_vd1_1);
 		meson_canvas_free(priv->canvas, priv->canvas_id_vd1_2);
 	}
 
+	drm_dev_unregister(drm);
+	drm_kms_helper_poll_fini(drm);
+	drm_atomic_helper_shutdown(drm);
+	free_irq(priv->vsync_irq, drm);
 	drm_dev_put(drm);
 
 	meson_encoder_dsi_remove(priv);

@@ -37,6 +37,4 @@ struct abm *dmub_abm_create(
 
 void dmub_abm_destroy(struct abm **abm);
 
-enum abm_feature_support dmub_abm_feature_support(struct abm *abm, unsigned int panel_inst);
-
 #endif

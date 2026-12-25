@@ -129,7 +129,8 @@ static int mxsfb_attach_bridge(struct mxsfb_drm_private *mxsfb)
 		return ret;
 
 	if (panel) {
-		bridge = devm_drm_panel_bridge_add(drm->dev, panel);
+		bridge = devm_drm_panel_bridge_add_typed(drm->dev, panel,
+							 DRM_MODE_CONNECTOR_DPI);
 		drm_panel_put(panel);
 		if (IS_ERR(bridge))
 			return PTR_ERR(bridge);
@@ -321,9 +322,7 @@ static int mxsfb_load(struct drm_device *drm,
 	drm->mode_config.funcs		= &mxsfb_mode_config_funcs;
 	drm->mode_config.helper_private	= &mxsfb_mode_config_helpers;
 
-	ret = drm_mode_config_create_initial_state(drm);
-	if (ret)
-		goto err_vblank;
+	drm_mode_config_reset(drm);
 
 	ret = platform_get_irq(pdev, 0);
 	if (ret < 0)

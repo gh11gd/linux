@@ -2,27 +2,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 //! Memory management subsystems.
-//!
-//! # Locking
-//!
-//! A reclaimable allocation while holding a lock that may be acquired in the DMA
-//! fence signalling critical path (such as the PRAMIN or TLB lock) can deadlock:
-//! reclaim may wait for a DMA fence whose signalling path needs the same lock.
-//!
-//! The restriction is transitive: if code holding lock A can block acquiring
-//! lock B, and fence signalling needs A, B must not be held across reclaimable
-//! allocations on any path, even outside the signalling path (the same applies to
-//! every lock in the dependency chain). Otherwise a holder of B can enter reclaim
-//! and wait for a fence whose signalling is blocked on A or B.
-//!
-//! The allocation restriction also applies to work needed to signal a fence that
-//! other threads can already wait on, even when no lock is held. If an allocation
-//! in that work enters reclaim and waits for the same fence, the work cannot
-//! reach the code that signals it.
-//!
-//! See the DMA-fence
-//! [contract](https://docs.kernel.org/driver-api/dma-buf.html#dma-fence-cross-driver-contract)
-//! for the full requirements.
 
 #![cfg_attr(not(CONFIG_NOVA_CORE_SELFTESTS), expect(dead_code))]
 
@@ -65,15 +44,13 @@ use kernel::{
         GpuBuddy,
         GpuBuddyParams, //
     },
-    new_mutex,
     num::Bounded,
     prelude::*,
     ptr::{
         Alignable,
         Alignment, //
     },
-    sizes::SZ_4K,
-    sync::Mutex, //
+    sizes::SZ_4K, //
 };
 
 use crate::{
@@ -97,18 +74,10 @@ pub(super) mod vmm;
 /// - [`GpuBuddy`] allocator for VRAM page table allocation.
 /// - [`pramin::Pramin`] for direct VRAM access.
 /// - [`Tlb`] manager for translation buffer flush operations.
-#[pin_data]
-pub(crate) struct GpuMm<'gpu>
-where
-    // Hide the mutex's invariant resource lifetime so `GpuMm` remains covariant.
-    exists<'res>: 'gpu,
-{
+pub(crate) struct GpuMm<'gpu> {
     buddy: GpuBuddy,
-    #[pin]
-    #[uses('res: invariant)]
-    pramin: Mutex<pramin::Pramin<'res>>,
-    #[pin]
-    tlb: Tlb<'gpu>,
+    pramin: pramin::Pramin<'gpu>,
+    tlb: Pin<KBox<Tlb<'gpu>>>,
 }
 
 impl<'gpu> GpuMm<'gpu> {
@@ -118,15 +87,15 @@ impl<'gpu> GpuMm<'gpu> {
         chipset: Chipset,
         buddy_params: GpuBuddyParams,
         total_fb_end: VramAddress,
-    ) -> impl PinInit<Self, Error> {
+    ) -> Result<Self> {
         // PRAMIN covers all physical VRAM (including GSP-reserved areas
         // above the usable region, e.g. the BAR1 page directory).
         let vram_region = VramAddress::ZERO..total_fb_end;
 
-        try_pin_init!(Self {
+        Ok(Self {
             buddy: GpuBuddy::new(buddy_params)?,
-            pramin <- new_mutex!(pramin::Pramin::new(bar, chipset, vram_region)?, "pramin"),
-            tlb <- Tlb::new(bar),
+            pramin: pramin::Pramin::new(bar, chipset, vram_region)?,
+            tlb: KBox::pin_init(Tlb::new(bar), GFP_KERNEL)?,
         })
     }
 
@@ -135,17 +104,14 @@ impl<'gpu> GpuMm<'gpu> {
         &self.buddy
     }
 
-    /// Runs `f` with exclusive access to the PRAMIN window.
-    ///
-    /// Do not perform reclaimable allocations in `f`; see the
-    /// [MM locking rules](crate::mm#locking).
-    fn with_pramin_locked<R>(&self, f: impl FnOnce(&mut pramin::Pramin<'_>) -> R) -> R {
-        self.with_pramin(|pramin| f(&mut pramin.lock()))
+    /// Access the [`pramin::Pramin`].
+    fn pramin_mut(&mut self) -> &mut pramin::Pramin<'gpu> {
+        &mut self.pramin
     }
 
     /// Access the [`Tlb`] manager.
     pub(crate) fn tlb(&self) -> &Tlb<'gpu> {
-        &self.tlb
+        self.tlb.as_ref().get_ref()
     }
 }
 
@@ -340,7 +306,7 @@ pub(crate) mod selftest {
     /// Run MM subsystem self-tests during probe.
     pub(crate) fn run(
         dev: &device::Device<device::Bound>,
-        mm: &GpuMm<'_>,
+        mm: &mut GpuMm<'_>,
         usable_fb_regions: &[Range<u64>],
         bar_user: &bar_user::BarUser<'_>,
         bar1_pdb: u64,
@@ -351,7 +317,7 @@ pub(crate) mod selftest {
 
         let base = usable_fb_regions.iter().find_map(|region| {
             // Tests rely on this being 8 byte aligned for checking misalignment handling.
-            let base = region.start.align_up(Alignment::SZ_8)?;
+            let base = region.start.align_up(Alignment::new::<8>())?;
             (base.checked_add(SELFTEST_SPAN)? <= region.end).then_some(base)
         });
         let Some(base) = base else {
@@ -363,9 +329,7 @@ pub(crate) mod selftest {
             return Ok(());
         };
 
-        mm.with_pramin_locked(|pramin| {
-            pramin::selftest::run(dev, pramin, VramAddress::from_raw(base))
-        })?;
+        pramin::selftest::run(dev, mm.pramin_mut(), VramAddress::from_raw(base))?;
         bar_user::run_self_test(dev, mm, bar_user, bar1_pdb, chipset)
     }
 }

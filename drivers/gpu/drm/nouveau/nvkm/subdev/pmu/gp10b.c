@@ -34,8 +34,7 @@ gp10b_pmu_acr_bootstrap_multiple_falcons_cb(void *priv,
 		container_of(hdr, typeof(*msg), msg.hdr);
 	return msg->falcon_mask;
 }
-
-int
+static int
 gp10b_pmu_acr_bootstrap_multiple_falcons(struct nvkm_falcon *falcon, u32 mask)
 {
 	struct nvkm_pmu *pmu = container_of(falcon, typeof(*pmu), falcon);

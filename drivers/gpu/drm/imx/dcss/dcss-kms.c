@@ -141,9 +141,7 @@ struct dcss_kms_dev *dcss_kms_attach(struct dcss_dev *dcss)
 	if (ret)
 		goto cleanup_mode_config;
 
-	ret = drm_mode_config_create_initial_state(drm);
-	if (ret)
-		goto cleanup_crtc;
+	drm_mode_config_reset(drm);
 
 	drm_kms_helper_poll_init(drm);
 

@@ -19,7 +19,6 @@ use kernel::{
         DataDirection,
         DmaAddress, //
     },
-    num::casts::FromSafeCast,
     prelude::*,
     scatterlist::{
         Owned,
@@ -27,7 +26,10 @@ use kernel::{
     },
 };
 
-use crate::gsp::GSP_PAGE_SIZE;
+use crate::{
+    gsp::GSP_PAGE_SIZE,
+    num::FromSafeCast, //
+};
 
 /// A radix3 page table and the data it maps.
 pub(crate) struct Radix3<'a> {

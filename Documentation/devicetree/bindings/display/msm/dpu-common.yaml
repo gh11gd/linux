@@ -26,14 +26,7 @@ properties:
     maxItems: 1
 
   power-domains:
-    minItems: 1
-    maxItems: 2
-
-  power-domain-names:
-    minItems: 1
-    items:
-      - const: core
-      - const: int2
+    maxItems: 1
 
   operating-points-v2: true
   opp-table:

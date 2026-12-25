@@ -556,19 +556,18 @@ void dcn20_dsc_pg_control(
 
 void dcn20_dpp_pg_control(
 		struct dce_hwseq *hws,
-		struct dpp *dpp,
-		bool power_on,
-		bool disable_power_gate)
+		unsigned int dpp_inst,
+		bool power_on)
 {
 	uint32_t power_gate = power_on ? 0 : 1;
 	uint32_t pwr_status = power_on ? 0 : 2;
 
-	if (disable_power_gate)
+	if (hws->ctx->dc->debug.disable_dpp_power_gate)
 		return;
 	if (REG(DOMAIN1_PG_CONFIG) == 0)
 		return;
 
-	switch (dpp->inst) {
+	switch (dpp_inst) {
 	case 0: /* DPP0 */
 		REG_UPDATE(DOMAIN1_PG_CONFIG,
 				DOMAIN1_POWER_GATE, power_gate);
@@ -623,8 +622,11 @@ void dcn20_dpp_pg_control(
 		 */
 
 		/* Force disable cursor on plane powerdown on DPP 5 using dpp_force_disable_cursor */
-		if (!power_on && dpp->funcs->dpp_force_disable_cursor)
-			dpp->funcs->dpp_force_disable_cursor(dpp);
+		if (!power_on) {
+			struct dpp *dpp5 = hws->ctx->dc->res_pool->dpps[dpp_inst];
+			if (dpp5 && dpp5->funcs->dpp_force_disable_cursor)
+				dpp5->funcs->dpp_force_disable_cursor(dpp5);
+		}
 
 		break;
 	default:
@@ -637,16 +639,12 @@ void dcn20_dpp_pg_control(
 void dcn20_hubp_pg_control(
 		struct dce_hwseq *hws,
 		unsigned int hubp_inst,
-		bool power_on,
-		bool disable_power_gate,
-		bool ignore_pg)
+		bool power_on)
 {
 	uint32_t power_gate = power_on ? 0 : 1;
 	uint32_t pwr_status = power_on ? 0 : 2;
 
-	(void)ignore_pg;
-
-	if (disable_power_gate)
+	if (hws->ctx->dc->debug.disable_hubp_power_gate)
 		return;
 	if (REG(DOMAIN0_PG_CONFIG) == 0)
 		return;
@@ -723,8 +721,7 @@ void dcn20_plane_atomic_disable(struct dc *dc, struct pipe_ctx *pipe_ctx)
 
 	/* Clearing 3DLUT fast load writes to HUBP, so it must precede hubp_clk_cntl() below */
 	if (hws->funcs.disable_rmcm_luts)
-		hws->funcs.disable_rmcm_luts(dc->res_pool->rmcm, dc->res_pool->res_cap->num_rmcm,
-				pipe_ctx->plane_res.rmcm, hubp, pipe_ctx->plane_res.mpcc_inst);
+		hws->funcs.disable_rmcm_luts(dc, pipe_ctx->plane_res.rmcm, hubp, pipe_ctx->plane_res.mpcc_inst);
 
 	dc->hwss.wait_for_mpcc_disconnect(dc, dc->res_pool, pipe_ctx);
 
@@ -1089,16 +1086,16 @@ bool dcn20_set_output_transfer_func(struct set_output_transfer_func_params *otf_
 }
 
 bool dcn20_set_blend_lut(
-	struct dpp *dpp, const struct dc_transfer_func *blend_func)
+	struct dpp *dpp, struct dc_plane_state *plane_state)
 {
 	bool result = true;
 	const struct pwl_params *blend_lut = NULL;
 
-	if (blend_func->type == TF_TYPE_HWPWL)
-		blend_lut = &blend_func->pwl;
-	else if (blend_func->type == TF_TYPE_DISTRIBUTED_POINTS) {
-		cm_helper_translate_curve_to_hw_format(dpp->ctx,
-				blend_func,
+	if (plane_state->cm.blend_func.type == TF_TYPE_HWPWL)
+		blend_lut = &plane_state->cm.blend_func.pwl;
+	else if (plane_state->cm.blend_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
+		cm_helper_translate_curve_to_hw_format(plane_state->ctx,
+				&plane_state->cm.blend_func,
 				&dpp->regamma_params, false);
 		blend_lut = &dpp->regamma_params;
 	}
@@ -1108,25 +1105,24 @@ bool dcn20_set_blend_lut(
 }
 
 bool dcn20_set_shaper_3dlut(
-	struct dpp *dpp, const struct dc_transfer_func *shaper_func,
-	const struct dc_3dlut *lut3d_func)
+	struct dpp *dpp, struct dc_plane_state *plane_state)
 {
 	bool result = true;
 	const struct pwl_params *shaper_lut = NULL;
 
-	if (shaper_func->type == TF_TYPE_HWPWL)
-		shaper_lut = &shaper_func->pwl;
-	else if (shaper_func->type == TF_TYPE_DISTRIBUTED_POINTS) {
-		cm_helper_translate_curve_to_hw_format(dpp->ctx,
-				shaper_func,
+	if (plane_state->cm.shaper_func.type == TF_TYPE_HWPWL)
+		shaper_lut = &plane_state->cm.shaper_func.pwl;
+	else if (plane_state->cm.shaper_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
+		cm_helper_translate_curve_to_hw_format(plane_state->ctx,
+				&plane_state->cm.shaper_func,
 				&dpp->shaper_params, true);
 		shaper_lut = &dpp->shaper_params;
 	}
 
 	dpp->funcs->dpp_program_shaper_lut(dpp, shaper_lut);
-	if (lut3d_func->state.bits.initialized == 1)
+	if (plane_state->cm.lut3d_func.state.bits.initialized == 1)
 		result = dpp->funcs->dpp_program_3dlut(dpp,
-								&lut3d_func->lut_3d);
+								&plane_state->cm.lut3d_func.lut_3d);
 	else
 		result = dpp->funcs->dpp_program_3dlut(dpp, NULL);
 
@@ -1136,16 +1132,19 @@ bool dcn20_set_shaper_3dlut(
 bool dcn20_set_input_transfer_func(struct set_input_transfer_func_params *params)
 {
 	struct dpp *dpp = params->dpp;
-	struct dce_hwseq *hws = params->hws;
-	const struct dc_transfer_func *tf = params->in_transfer_func;
+	struct dc_plane_state *plane_state = params->plane_state;
+	struct dce_hwseq *hws = params->dc->hwseq;
+	const struct dc_transfer_func *tf = NULL;
 	bool result = true;
 	bool use_degamma_ram = false;
 
-	if (dpp == NULL || tf == NULL)
+	if (dpp == NULL || plane_state == NULL)
 		return false;
 
-	hws->funcs.set_shaper_3dlut(dpp, &params->cm->shaper_func, &params->cm->lut3d_func);
-	hws->funcs.set_blend_lut(dpp, &params->cm->blend_func);
+	hws->funcs.set_shaper_3dlut(dpp, plane_state);
+	hws->funcs.set_blend_lut(dpp, plane_state);
+
+	tf = &plane_state->in_transfer_func;
 
 	if (tf->type == TF_TYPE_HWPWL || tf->type == TF_TYPE_DISTRIBUTED_POINTS)
 		use_degamma_ram = true;
@@ -1250,13 +1249,6 @@ void dcn20_blank_pixel_data(
 	/* get opp dpg blank color */
 	color_space_to_black_color(dc, color_space, &black_color);
 
-	/* Debug: force a solid blue DPG pattern. */
-	if (dc->debug.force_dpg_on_flip) {
-		black_color.color_r_cr = 0;
-		black_color.color_g_y = 0;
-		black_color.color_b_cb = 0x3ff;
-	}
-
 	if (blank) {
 		dc->hwss.set_abm_immediate_disable(pipe_ctx);
 
@@ -1311,8 +1303,7 @@ static void dcn20_power_on_plane_resources(
 
 	DC_LOGGER_INIT(hws->ctx->logger);
 
-	if (hws->funcs.dpp_root_clock_control &&
-	    hwss_is_dpp_root_clock_control_allowed(hws, true))
+	if (hws->funcs.dpp_root_clock_control)
 		hws->funcs.dpp_root_clock_control(hws, pipe_ctx->plane_res.dpp->inst, true);
 
 	if (REG(DC_IP_REQUEST_CNTL)) {
@@ -1322,13 +1313,10 @@ static void dcn20_power_on_plane_resources(
 					IP_REQUEST_EN, 1);
 
 		if (hws->funcs.dpp_pg_control)
-			hws->funcs.dpp_pg_control(hws, pipe_ctx->plane_res.dpp, true,
-					hws->ctx->dc->debug.disable_dpp_power_gate);
+			hws->funcs.dpp_pg_control(hws, pipe_ctx->plane_res.dpp->inst, true);
 
 		if (hws->funcs.hubp_pg_control)
-			hws->funcs.hubp_pg_control(hws, pipe_ctx->plane_res.hubp->inst, true,
-					hws->ctx->dc->debug.disable_hubp_power_gate,
-					hws->ctx->dc->debug.ignore_pg);
+			hws->funcs.hubp_pg_control(hws, pipe_ctx->plane_res.hubp->inst, true);
 
 		if (org_ip_request_cntl == 0)
 			REG_SET(DC_IP_REQUEST_CNTL, 0,
@@ -1798,8 +1786,7 @@ void dcn20_update_dchubp_dpp(
 				EXPANSION_MODE_ZERO,
 				plane_state->input_csc_color_matrix,
 				plane_state->color_space,
-				NULL,
-				pipe_ctx->plane_res.scl_data.upsp);
+				NULL);
 
 		if (dpp->funcs->set_cursor_matrix) {
 			dpp->funcs->set_cursor_matrix(dpp,
@@ -2442,7 +2429,6 @@ void dcn20_prepare_bandwidth(
 	struct hubbub *hubbub = dc->res_pool->hubbub;
 	unsigned int compbuf_size_kb = 0;
 	unsigned int cache_wm_a = context->bw_ctx.bw.dcn.watermarks.a.cstate_pstate.pstate_change_ns;
-	struct hubbub_program_watermarks_params wm;
 	unsigned int i;
 
 	dc->clk_mgr->funcs->update_clocks(
@@ -2464,13 +2450,10 @@ void dcn20_prepare_bandwidth(
 	 * For assigning optimized_required, use |= operator since we don't want
 	 * to clear the value if the optimize has not happened yet
 	 */
-	wm = hwss_prepare_hubbub_program_watermarks(dc, hubbub, &context->bw_ctx.bw.dcn.watermarks,
-			dc->res_pool->ref_clocks.dchub_ref_clock_inKhz / 1000, false);
-	/* Read after update_clocks(): P-state support is being lost, lower to dummy P-state now */
-	wm.policy.force_safe_to_lower = dc->clk_mgr->clks.prev_p_state_change_support &&
-			!dc->clk_mgr->clks.p_state_change_support;
 	dc->optimized_required |= hubbub->funcs->program_watermarks(hubbub,
-			wm.watermarks, wm.refclk_mhz, wm.policy, wm.safe_to_lower);
+					&context->bw_ctx.bw.dcn.watermarks,
+					dc->res_pool->ref_clocks.dchub_ref_clock_inKhz / 1000,
+					false);
 
 	// Restore the real watermark so we can commit the value to DMCUB
 	// DMCUB uses the "original" watermark value in SubVP MCLK switch
@@ -2495,7 +2478,6 @@ void dcn20_optimize_bandwidth(
 		struct dc_state *context)
 {
 	struct hubbub *hubbub = dc->res_pool->hubbub;
-	struct hubbub_program_watermarks_params wm;
 	unsigned int i;
 
 	for (i = 0; i < dc->res_pool->pipe_count; i++) {
@@ -2509,10 +2491,10 @@ void dcn20_optimize_bandwidth(
 	}
 
 	/* program dchubbub watermarks */
-	wm = hwss_prepare_hubbub_program_watermarks(dc, hubbub, &context->bw_ctx.bw.dcn.watermarks,
-			dc->res_pool->ref_clocks.dchub_ref_clock_inKhz / 1000, true);
 	hubbub->funcs->program_watermarks(hubbub,
-			wm.watermarks, wm.refclk_mhz, wm.policy, wm.safe_to_lower);
+					&context->bw_ctx.bw.dcn.watermarks,
+					dc->res_pool->ref_clocks.dchub_ref_clock_inKhz / 1000,
+					true);
 
 	if (dc->clk_mgr->dc_mode_softmax_enabled) {
 		int softmax_memclk_khz = dc->clk_mgr->bw_params->dc_mode_softmax_memclk * 1000;
@@ -2930,7 +2912,12 @@ void dcn20_reset_back_end_for_pipe(
 	 * screen only, the dpms_off would be true but
 	 * VBIOS lit up eDP, so check link status too.
 	 */
-	if (!pipe_ctx->stream->dpms_off || link->link_status.link_active)
+	if (link->connector_signal == SIGNAL_TYPE_EDP &&
+	    link->forced_psr_active) {
+		/* forced psr is active for seamless switch; skip dpms-off. */
+		if (pipe_ctx->stream_res.audio)
+			dc->hwss.disable_audio_stream(pipe_ctx);
+	} else if (!pipe_ctx->stream->dpms_off || link->link_status.link_active)
 		dc->link_srv->set_dpms_off(pipe_ctx);
 	else if (pipe_ctx->stream_res.audio)
 		dc->hwss.disable_audio_stream(pipe_ctx);
@@ -2955,12 +2942,14 @@ void dcn20_reset_back_end_for_pipe(
 	 * parent pipe.
 	 */
 	if (pipe_ctx->top_pipe == NULL) {
+		if (!(link->connector_signal == SIGNAL_TYPE_EDP &&
+				link->forced_psr_active)) {
+			dc->hwss.set_abm_immediate_disable(pipe_ctx);
 
-		dc->hwss.set_abm_immediate_disable(pipe_ctx);
+			pipe_ctx->stream_res.tg->funcs->disable_crtc(pipe_ctx->stream_res.tg);
 
-		pipe_ctx->stream_res.tg->funcs->disable_crtc(pipe_ctx->stream_res.tg);
-
-		pipe_ctx->stream_res.tg->funcs->enable_optc_clock(pipe_ctx->stream_res.tg, false);
+			pipe_ctx->stream_res.tg->funcs->enable_optc_clock(pipe_ctx->stream_res.tg, false);
+		}
 		if (pipe_ctx->stream_res.tg->funcs->set_odm_bypass)
 			pipe_ctx->stream_res.tg->funcs->set_odm_bypass(
 					pipe_ctx->stream_res.tg, &pipe_ctx->stream->timing);

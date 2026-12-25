@@ -100,7 +100,7 @@ retry:
 		goto err_power_down;
 	}
 
-	ret = ivpu_boot(vdev, false);
+	ret = ivpu_boot(vdev);
 	if (ret)
 		goto err_mmu_disable;
 

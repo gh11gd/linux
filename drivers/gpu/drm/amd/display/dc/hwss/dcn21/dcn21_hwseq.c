@@ -197,51 +197,55 @@ static void dmub_abm_set_backlight(struct dc_context *dc, uint32_t backlight_pwm
 
 void dcn21_set_abm_immediate_disable(struct pipe_ctx *pipe_ctx)
 {
-	struct set_abm_pipe_params params = {};
+	struct abm *abm = pipe_ctx->stream_res.abm;
+	uint32_t otg_inst = pipe_ctx->stream_res.tg->inst;
+	struct panel_cntl *panel_cntl = pipe_ctx->stream->link->panel_cntl;
 	struct dmcu *dmcu = pipe_ctx->stream->ctx->dc->res_pool->dmcu;
 	struct dc_link *link = pipe_ctx->stream->link;
-	struct abm *abm = NULL;
 
-	if (hwss_should_skip_abm_immediate_disable(pipe_ctx))
+	// make a short term w/a for an issue that backlight ramping unexpectedly paused in the middle,
+	// will decouple backlight from ABM and redefine DMUB interface, then this w/a could be removed
+	if ((pipe_ctx->stream->abm_level == 0 || pipe_ctx->stream->abm_level == ABM_LEVEL_IMMEDIATE_DISABLE)
+		&& (link && !link->panel_config.cacp.cacp_supported)) {
 		return;
+	}
 
 	if (dmcu) {
 		dce110_set_abm_immediate_disable(pipe_ctx);
 		return;
 	}
 
-	if (!hwss_prepare_abm_set_pipe(pipe_ctx, &params))
-		return;
-
-	abm = params.abm;
-
-	if (abm->funcs && abm->funcs->set_pipe_ex) {
-		abm->funcs->set_pipe_ex(abm, params.otg_inst, SET_ABM_PIPE_IMMEDIATELY_DISABLE,
-				params.panel_inst, params.pwrseq_inst, params.abm_feature_support);
-	} else if (link->panel_config.cacp.cacp_supported) {
-		dcn21_dmub_cacp_set_pipe(abm, params.otg_inst, SET_CACP_PIPE_IMMEDIATELY_DISABLE,
-					params.panel_inst, params.pwrseq_inst);
-	} else {
-		dcn21_dmub_abm_set_pipe(abm,
-					params.otg_inst,
-					SET_ABM_PIPE_IMMEDIATELY_DISABLE,
-					params.panel_inst,
-					params.pwrseq_inst);
+	if (abm && panel_cntl) {
+		if (abm->funcs && abm->funcs->set_pipe_ex) {
+			abm->funcs->set_pipe_ex(abm, otg_inst, SET_ABM_PIPE_IMMEDIATELY_DISABLE,
+					panel_cntl->inst, panel_cntl->pwrseq_inst);
+		} else if (link && link->panel_config.cacp.cacp_supported) {
+			dcn21_dmub_cacp_set_pipe(abm, otg_inst, SET_CACP_PIPE_IMMEDIATELY_DISABLE,
+						panel_cntl->inst, panel_cntl->pwrseq_inst);
+		} else {
+			dcn21_dmub_abm_set_pipe(abm,
+						otg_inst,
+						SET_ABM_PIPE_IMMEDIATELY_DISABLE,
+						panel_cntl->inst,
+						panel_cntl->pwrseq_inst);
+		}
+		panel_cntl->funcs->store_backlight_level(panel_cntl);
 	}
-	link->panel_cntl->funcs->store_backlight_level(link->panel_cntl);
 }
 
 void dcn21_set_pipe(struct pipe_ctx *pipe_ctx)
 {
-	struct set_abm_pipe_params params = {};
+	struct abm *abm = pipe_ctx->stream_res.abm;
+	struct timing_generator *tg = pipe_ctx->stream_res.tg;
+	struct panel_cntl *panel_cntl = pipe_ctx->stream->link->panel_cntl;
 	struct dmcu *dmcu = pipe_ctx->stream->ctx->dc->res_pool->dmcu;
 	struct dc_link *link = pipe_ctx->stream->link;
-	struct abm *abm = NULL;
+	uint32_t otg_inst;
 
-	if (!hwss_prepare_abm_set_pipe(pipe_ctx, &params))
+	if (!abm || !tg || !panel_cntl)
 		return;
 
-	abm = params.abm;
+	otg_inst = tg->inst;
 
 	if (dmcu) {
 		dce110_set_pipe(pipe_ctx);
@@ -250,21 +254,20 @@ void dcn21_set_pipe(struct pipe_ctx *pipe_ctx)
 
 	if (abm->funcs && abm->funcs->set_pipe_ex) {
 		abm->funcs->set_pipe_ex(abm,
-					params.otg_inst,
+					otg_inst,
 					SET_ABM_PIPE_NORMAL,
-					params.panel_inst,
-					params.pwrseq_inst,
-					params.abm_feature_support);
+					panel_cntl->inst,
+					panel_cntl->pwrseq_inst);
 	} else {
 
-		if (link->panel_config.cacp.cacp_supported)
-			dcn21_dmub_cacp_set_pipe(abm, params.otg_inst, SET_CACP_PIPE_NORMAL,
-					params.panel_inst, params.pwrseq_inst);
+		if (link && link->panel_config.cacp.cacp_supported)
+			dcn21_dmub_cacp_set_pipe(abm, otg_inst, SET_CACP_PIPE_NORMAL,
+					panel_cntl->inst, panel_cntl->pwrseq_inst);
 		else
-			dcn21_dmub_abm_set_pipe(abm, params.otg_inst,
+			dcn21_dmub_abm_set_pipe(abm, otg_inst,
 				  SET_ABM_PIPE_NORMAL,
-				  params.panel_inst,
-				  params.pwrseq_inst);
+				  panel_cntl->inst,
+				  panel_cntl->pwrseq_inst);
 	}
 }
 
@@ -272,16 +275,18 @@ bool dcn21_set_backlight_level(struct pipe_ctx *pipe_ctx,
 	struct set_backlight_level_params *backlight_level_params)
 {
 	struct dc_context *dc = pipe_ctx->stream->ctx;
-	struct set_abm_pipe_params params = {};
+	struct abm *abm = pipe_ctx->stream_res.abm;
+	struct timing_generator *tg = pipe_ctx->stream_res.tg;
+	struct panel_cntl *panel_cntl = pipe_ctx->stream->link->panel_cntl;
+	uint32_t otg_inst;
 	uint32_t backlight_pwm_u16_16 = backlight_level_params->backlight_pwm_u16_16;
 	uint32_t frame_ramp = backlight_level_params->frame_ramp;
 	struct dc_link *link = pipe_ctx->stream->link;
-	struct abm *abm = NULL;
 
-	if (!hwss_prepare_abm_set_pipe(pipe_ctx, &params))
+	if (!abm || !tg || !panel_cntl)
 		return false;
 
-	abm = params.abm;
+	otg_inst = tg->inst;
 
 	if (dc->dc->res_pool->dmcu) {
 		dce110_set_backlight_level(pipe_ctx, backlight_level_params);
@@ -290,30 +295,29 @@ bool dcn21_set_backlight_level(struct pipe_ctx *pipe_ctx,
 
 	if (abm->funcs && abm->funcs->set_pipe_ex) {
 		abm->funcs->set_pipe_ex(abm,
-					params.otg_inst,
+					otg_inst,
 					SET_ABM_PIPE_NORMAL,
-					params.panel_inst,
-					params.pwrseq_inst,
-					params.abm_feature_support);
+					panel_cntl->inst,
+					panel_cntl->pwrseq_inst);
 	} else {
-		if (link->panel_config.cacp.cacp_supported)
-			dcn21_dmub_cacp_set_pipe(abm, params.otg_inst,
+		if (link && link->panel_config.cacp.cacp_supported)
+			dcn21_dmub_cacp_set_pipe(abm, otg_inst,
 					SET_CACP_PIPE_NORMAL,
-					params.panel_inst,
-					params.pwrseq_inst);
+					panel_cntl->inst,
+					panel_cntl->pwrseq_inst);
 		else
 			dcn21_dmub_abm_set_pipe(abm,
-				  params.otg_inst,
+				  otg_inst,
 				  SET_ABM_PIPE_NORMAL,
-				  params.panel_inst,
-				  params.pwrseq_inst);
+				  panel_cntl->inst,
+				  panel_cntl->pwrseq_inst);
 	}
 
 	if (abm->funcs && abm->funcs->set_backlight_level_pwm)
 		abm->funcs->set_backlight_level_pwm(abm, backlight_pwm_u16_16,
-			frame_ramp, 0, params.panel_inst);
+			frame_ramp, 0, panel_cntl->inst);
 	else
-		dmub_abm_set_backlight(dc, backlight_pwm_u16_16, frame_ramp, params.panel_inst);
+		dmub_abm_set_backlight(dc, backlight_pwm_u16_16, frame_ramp, panel_cntl->inst);
 
 	return true;
 }

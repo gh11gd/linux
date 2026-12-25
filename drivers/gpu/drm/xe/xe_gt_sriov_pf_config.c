@@ -31,9 +31,9 @@
 #include "xe_lmtt.h"
 #include "xe_migrate.h"
 #include "xe_sriov.h"
-#include "xe_sriov_pf_helpers.h"
 #include "xe_ttm_vram_mgr.h"
 #include "xe_vram_types.h"
+#include "xe_wopcm.h"
 
 #define make_u64_from_u32(hi, lo) ((u64)((u64)(u32)(hi) << 32 | (u32)(lo)))
 
@@ -443,10 +443,6 @@ static u64 pf_get_ggtt_alignment(struct xe_gt *gt)
 {
 	struct xe_device *xe = gt_to_xe(gt);
 
-	/* Wa_14028597154: VF GGTT ranges must start on and span whole 4MB chunks */
-	if (xe_ggtt_has_low_4m_wa(gt_to_tile(gt)->mem.ggtt))
-		return SZ_4M;
-
 	return IS_DGFX(xe) && xe->info.vram_flags & XE_VRAM_FLAGS_NEED64K ? SZ_64K : SZ_4K;
 }
 
@@ -500,9 +496,7 @@ static int pf_distribute_config_ggtt(struct xe_tile *tile, unsigned int vfid, u6
 
 static void pf_release_vf_config_ggtt(struct xe_gt *gt, struct xe_gt_sriov_config *config)
 {
-	/* Wa_14028597154: drop TLB entries for the VF's own low-4MB dummy page */
-	xe_ggtt_node_remove(config->ggtt_region,
-			    xe_ggtt_has_low_4m_wa(gt_to_tile(gt)->mem.ggtt));
+	xe_ggtt_node_remove(config->ggtt_region, false);
 	config->ggtt_region = NULL;
 }
 
@@ -521,10 +515,6 @@ static int pf_provision_vf_ggtt(struct xe_gt *gt, unsigned int vfid, u64 size)
 
 	size = round_up(size, alignment);
 
-	/* Wa_14028597154: the VF keeps its top 4MB free, so give it at least 8MB */
-	if (size && xe_ggtt_has_low_4m_wa(ggtt))
-		size = max_t(u64, size, SZ_8M);
-
 	if (config->ggtt_region) {
 		err = pf_distribute_config_ggtt(tile, vfid, 0, 0);
 		if (unlikely(err))
@@ -541,7 +531,7 @@ static int pf_provision_vf_ggtt(struct xe_gt *gt, unsigned int vfid, u64 size)
 	if (!size)
 		return 0;
 
-	node = xe_ggtt_insert_node_shareable(ggtt, size, alignment);
+	node = xe_ggtt_insert_node(ggtt, size, alignment);
 	if (IS_ERR(node))
 		return PTR_ERR(node);
 
@@ -556,7 +546,7 @@ static int pf_provision_vf_ggtt(struct xe_gt *gt, unsigned int vfid, u64 size)
 	config->ggtt_region = node;
 	return 0;
 err:
-	xe_ggtt_node_remove(node, xe_ggtt_has_low_4m_wa(ggtt));
+	xe_ggtt_node_remove(node, false);
 	return err;
 }
 
@@ -762,11 +752,6 @@ static u64 pf_estimate_fair_ggtt(struct xe_gt *gt, unsigned int num_vfs)
 
 	fair = div_u64(available, num_vfs);
 	fair = ALIGN_DOWN(fair, alignment);
-
-	/* Wa_14028597154: each VF needs at least 8MB, see pf_provision_vf_ggtt() */
-	if (fair < SZ_8M && xe_ggtt_has_low_4m_wa(gt_to_tile(gt)->mem.ggtt))
-		fair = 0;
-
 	xe_gt_sriov_dbg_verbose(gt, "GGTT available(%lluK) fair(%u x %lluK)\n",
 				available / SZ_1K, num_vfs, fair / SZ_1K);
 	return fair;
@@ -789,18 +774,17 @@ static u64 pf_profile_fair_ggtt(struct xe_gt *gt, unsigned int num_vfs)
 }
 
 /**
- * xe_gt_sriov_pf_config_set_fair_ggtt_locked - Provision many VFs with fair GGTT.
+ * xe_gt_sriov_pf_config_set_fair_ggtt - Provision many VFs with fair GGTT.
  * @gt: the &xe_gt (can't be media)
  * @vfid: starting VF identifier (can't be 0)
  * @num_vfs: number of VFs to provision
  *
- * The caller must hold the master PF mutex.
  * This function can only be called on PF.
  *
  * Return: 0 on success or a negative error code on failure.
  */
-int xe_gt_sriov_pf_config_set_fair_ggtt_locked(struct xe_gt *gt, unsigned int vfid,
-					       unsigned int num_vfs)
+int xe_gt_sriov_pf_config_set_fair_ggtt(struct xe_gt *gt, unsigned int vfid,
+					unsigned int num_vfs)
 {
 	u64 profile = pf_profile_fair_ggtt(gt, num_vfs);
 	u64 fair;
@@ -809,7 +793,7 @@ int xe_gt_sriov_pf_config_set_fair_ggtt_locked(struct xe_gt *gt, unsigned int vf
 	xe_gt_assert(gt, num_vfs);
 	xe_gt_assert(gt, xe_gt_is_main_type(gt));
 
-	lockdep_assert_held(xe_gt_sriov_pf_master_mutex(gt));
+	guard(mutex)(xe_gt_sriov_pf_master_mutex(gt));
 
 	fair = pf_estimate_fair_ggtt(gt, num_vfs);
 	if (!fair)
@@ -905,7 +889,7 @@ static int pf_set_spare_ctxs(struct xe_gt *gt, u32 spare)
 	xe_gt_assert(gt, IS_SRIOV_PF(gt_to_xe(gt)));
 	lockdep_assert_held(xe_gt_sriov_pf_master_mutex(gt));
 
-	if (spare > xe_guc_id_mgr_max_shareable(&gt->uc.guc.submission_state.idm))
+	if (spare > GUC_ID_MAX)
 		return -EINVAL;
 
 	if (spare && spare < pf_get_min_spare_ctxs(gt))
@@ -922,7 +906,7 @@ static int pf_reserve_ctxs(struct xe_gt *gt, u32 num)
 	struct xe_guc_id_mgr *idm = &gt->uc.guc.submission_state.idm;
 	unsigned int spare = pf_get_spare_ctxs(gt);
 
-	return xe_guc_id_mgr_reserve_shareable(idm, num, spare);
+	return xe_guc_id_mgr_reserve(idm, num, spare);
 }
 
 static void pf_release_ctxs(struct xe_gt *gt, u32 start, u32 num)
@@ -949,7 +933,7 @@ static int pf_provision_vf_ctxs(struct xe_gt *gt, unsigned int vfid, u32 num_ctx
 
 	xe_gt_assert(gt, vfid);
 
-	if (num_ctxs > xe_guc_id_mgr_max_shareable(&gt->uc.guc.submission_state.idm))
+	if (num_ctxs > GUC_ID_MAX)
 		return -EINVAL;
 
 	if (config->num_ctxs) {
@@ -1186,30 +1170,23 @@ int xe_gt_sriov_pf_config_bulk_set_ctxs(struct xe_gt *gt, unsigned int vfid,
 
 static u32 pf_profile_fair_ctxs(struct xe_gt *gt, unsigned int num_vfs)
 {
-	u32 max_shareable = xe_guc_id_mgr_max_shareable(&gt->uc.guc.submission_state.idm);
 	bool admin_only_pf = xe_sriov_pf_admin_only(gt_to_xe(gt));
 
 	if (admin_only_pf && num_vfs == 1)
-		return ALIGN_DOWN(max_shareable, SZ_1K);
+		return ALIGN_DOWN(GUC_ID_MAX, SZ_1K);
 
-	return rounddown_pow_of_two(max_shareable / num_vfs);
+	return rounddown_pow_of_two(GUC_ID_MAX / num_vfs);
 }
 
 static u32 pf_estimate_fair_ctxs(struct xe_gt *gt, unsigned int num_vfs)
 {
 	struct xe_guc_id_mgr *idm = &gt->uc.guc.submission_state.idm;
-	u32 max_shareable = xe_guc_id_mgr_max_shareable(idm);
 	u32 spare = pf_get_spare_ctxs(gt);
-	u32 fair;
+	u32 fair = (idm->total - spare) / num_vfs;
 	int ret;
 
-	if (max_shareable <= spare)
-		return 0;
-
-	fair = (max_shareable - spare) / num_vfs;
-
 	for (; fair; --fair) {
-		ret = xe_guc_id_mgr_reserve_shareable(idm, fair * num_vfs, spare);
+		ret = xe_guc_id_mgr_reserve(idm, fair * num_vfs, spare);
 		if (ret < 0)
 			continue;
 		xe_guc_id_mgr_release(idm, ret, fair * num_vfs);
@@ -1221,18 +1198,17 @@ static u32 pf_estimate_fair_ctxs(struct xe_gt *gt, unsigned int num_vfs)
 }
 
 /**
- * xe_gt_sriov_pf_config_set_fair_ctxs_locked - Provision many VFs with fair GuC context IDs.
+ * xe_gt_sriov_pf_config_set_fair_ctxs - Provision many VFs with fair GuC context IDs.
  * @gt: the &xe_gt
  * @vfid: starting VF identifier (can't be 0)
  * @num_vfs: number of VFs to provision (can't be 0)
  *
- * The caller must hold the master PF mutex.
  * This function can only be called on PF.
  *
  * Return: 0 on success or a negative error code on failure.
  */
-int xe_gt_sriov_pf_config_set_fair_ctxs_locked(struct xe_gt *gt, unsigned int vfid,
-					       unsigned int num_vfs)
+int xe_gt_sriov_pf_config_set_fair_ctxs(struct xe_gt *gt, unsigned int vfid,
+					unsigned int num_vfs)
 {
 	u32 profile = pf_profile_fair_ctxs(gt, num_vfs);
 	u32 fair;
@@ -1240,7 +1216,7 @@ int xe_gt_sriov_pf_config_set_fair_ctxs_locked(struct xe_gt *gt, unsigned int vf
 	xe_gt_assert(gt, vfid);
 	xe_gt_assert(gt, num_vfs);
 
-	lockdep_assert_held(xe_gt_sriov_pf_master_mutex(gt));
+	guard(mutex)(xe_gt_sriov_pf_master_mutex(gt));
 
 	fair = pf_estimate_fair_ctxs(gt, num_vfs);
 	if (!fair)
@@ -1504,18 +1480,17 @@ static u32 pf_estimate_fair_dbs(struct xe_gt *gt, unsigned int num_vfs)
 }
 
 /**
- * xe_gt_sriov_pf_config_set_fair_dbs_locked - Provision many VFs with fair GuC doorbell  IDs.
+ * xe_gt_sriov_pf_config_set_fair_dbs - Provision many VFs with fair GuC doorbell  IDs.
  * @gt: the &xe_gt
  * @vfid: starting VF identifier (can't be 0)
  * @num_vfs: number of VFs to provision (can't be 0)
  *
- * The caller must hold the master PF mutex.
  * This function can only be called on PF.
  *
  * Return: 0 on success or a negative error code on failure.
  */
-int xe_gt_sriov_pf_config_set_fair_dbs_locked(struct xe_gt *gt, unsigned int vfid,
-					      unsigned int num_vfs)
+int xe_gt_sriov_pf_config_set_fair_dbs(struct xe_gt *gt, unsigned int vfid,
+				       unsigned int num_vfs)
 {
 	u32 profile = pf_profile_fair_dbs(gt, num_vfs);
 	u32 fair;
@@ -1523,7 +1498,7 @@ int xe_gt_sriov_pf_config_set_fair_dbs_locked(struct xe_gt *gt, unsigned int vfi
 	xe_gt_assert(gt, vfid);
 	xe_gt_assert(gt, num_vfs);
 
-	lockdep_assert_held(xe_gt_sriov_pf_master_mutex(gt));
+	guard(mutex)(xe_gt_sriov_pf_master_mutex(gt));
 
 	fair = pf_estimate_fair_dbs(gt, num_vfs);
 	if (!fair)
@@ -2080,18 +2055,17 @@ static bool pf_needs_provision_lmem(struct xe_gt *gt, unsigned int first_vf,
 }
 
 /**
- * xe_gt_sriov_pf_config_set_fair_lmem_locked - Provision many VFs with fair LMEM.
+ * xe_gt_sriov_pf_config_set_fair_lmem - Provision many VFs with fair LMEM.
  * @gt: the &xe_gt (can't be media)
  * @vfid: starting VF identifier (can't be 0)
  * @num_vfs: number of VFs to provision (can't be 0)
  *
- * The caller must hold the master PF mutex.
  * This function can only be called on PF.
  *
  * Return: 0 on success or a negative error code on failure.
  */
-int xe_gt_sriov_pf_config_set_fair_lmem_locked(struct xe_gt *gt, unsigned int vfid,
-					       unsigned int num_vfs)
+int xe_gt_sriov_pf_config_set_fair_lmem(struct xe_gt *gt, unsigned int vfid,
+					unsigned int num_vfs)
 {
 	u64 profile;
 	u64 fair;
@@ -2103,7 +2077,7 @@ int xe_gt_sriov_pf_config_set_fair_lmem_locked(struct xe_gt *gt, unsigned int vf
 	if (!xe_device_has_lmtt(gt_to_xe(gt)))
 		return 0;
 
-	lockdep_assert_held(xe_gt_sriov_pf_master_mutex(gt));
+	guard(mutex)(xe_gt_sriov_pf_master_mutex(gt));
 
 	if (!pf_needs_provision_lmem(gt, vfid, num_vfs))
 		return 0;
@@ -2122,18 +2096,17 @@ int xe_gt_sriov_pf_config_set_fair_lmem_locked(struct xe_gt *gt, unsigned int vf
 }
 
 /**
- * xe_gt_sriov_pf_config_set_fair_locked() - Provision many VFs with fair resources.
+ * xe_gt_sriov_pf_config_set_fair - Provision many VFs with fair resources.
  * @gt: the &xe_gt
  * @vfid: starting VF identifier (can't be 0)
  * @num_vfs: number of VFs to provision (can't be 0)
  *
- * The caller must hold the master PF mutex.
  * This function can only be called on PF.
  *
  * Return: 0 on success or a negative error code on failure.
  */
-int xe_gt_sriov_pf_config_set_fair_locked(struct xe_gt *gt, unsigned int vfid,
-					  unsigned int num_vfs)
+int xe_gt_sriov_pf_config_set_fair(struct xe_gt *gt, unsigned int vfid,
+				   unsigned int num_vfs)
 {
 	int result = 0;
 	int err;
@@ -2141,20 +2114,23 @@ int xe_gt_sriov_pf_config_set_fair_locked(struct xe_gt *gt, unsigned int vfid,
 	xe_gt_assert(gt, vfid);
 	xe_gt_assert(gt, num_vfs);
 
-	lockdep_assert_held(xe_gt_sriov_pf_master_mutex(gt));
-
 	if (xe_gt_is_main_type(gt)) {
-		err = xe_gt_sriov_pf_config_set_fair_ggtt_locked(gt, vfid, num_vfs);
+		err = xe_gt_sriov_pf_config_set_fair_ggtt(gt, vfid, num_vfs);
 		result = result ?: err;
-		err = xe_gt_sriov_pf_config_set_fair_lmem_locked(gt, vfid, num_vfs);
+		err = xe_gt_sriov_pf_config_set_fair_lmem(gt, vfid, num_vfs);
 		result = result ?: err;
 	}
-	err = xe_gt_sriov_pf_config_set_fair_ctxs_locked(gt, vfid, num_vfs);
+	err = xe_gt_sriov_pf_config_set_fair_ctxs(gt, vfid, num_vfs);
 	result = result ?: err;
-	err = xe_gt_sriov_pf_config_set_fair_dbs_locked(gt, vfid, num_vfs);
+	err = xe_gt_sriov_pf_config_set_fair_dbs(gt, vfid, num_vfs);
 	result = result ?: err;
 
 	return result;
+}
+
+static const char *exec_quantum_unit(u32 exec_quantum)
+{
+	return exec_quantum ? "ms" : "(infinity)";
 }
 
 static int pf_provision_exec_quantum(struct xe_gt *gt, unsigned int vfid,
@@ -2214,7 +2190,7 @@ int xe_gt_sriov_pf_config_set_exec_quantum_locked(struct xe_gt *gt, unsigned int
 
 	return pf_config_set_u32_done(gt, vfid, exec_quantum,
 				      pf_get_exec_quantum(gt, vfid),
-				      "execution quantum", xe_sriov_pf_exec_quantum_unit, err);
+				      "execution quantum", exec_quantum_unit, err);
 }
 
 /**
@@ -2284,7 +2260,7 @@ static int pf_bulk_set_exec_quantum(struct xe_gt *gt, u32 exec_quantum,
 
 	return pf_config_bulk_set_u32_done(gt, first_vf, num_vfs, exec_quantum,
 					   pf_get_exec_quantum, "execution quantum",
-					   xe_sriov_pf_exec_quantum_unit, n, err);
+					   exec_quantum_unit, n, err);
 }
 
 /**
@@ -2301,28 +2277,6 @@ int xe_gt_sriov_pf_config_bulk_set_exec_quantum_locked(struct xe_gt *gt, u32 exe
 	unsigned int totalvfs = xe_gt_sriov_pf_get_totalvfs(gt);
 
 	return pf_bulk_set_exec_quantum(gt, exec_quantum, PFID, 1 + totalvfs);
-}
-
-/**
- * xe_gt_sriov_pf_config_bulk_set_vfs_exec_quantum_locked() - Configure EQ for many VFs.
- * @gt: the &xe_gt to configure
- * @vfid: starting VF identifier (can't be 0)
- * @num_vfs: number of VFs to provision
- * @exec_quantum: requested execution quantum in milliseconds (0 is infinity)
- *
- * This function can only be called on PF with the master mutex held.
- *
- * Return: 0 on success or a negative error code on failure.
- */
-int xe_gt_sriov_pf_config_bulk_set_vfs_exec_quantum_locked(struct xe_gt *gt, unsigned int vfid,
-							   unsigned int num_vfs, u32 exec_quantum)
-{
-	xe_gt_assert(gt, vfid);
-
-	if (!num_vfs)
-		return 0;
-
-	return pf_bulk_set_exec_quantum(gt, exec_quantum, vfid, num_vfs);
 }
 
 static int pf_provision_groups_exec_quantums(struct xe_gt *gt, unsigned int vfid,
@@ -2385,7 +2339,7 @@ int xe_gt_sriov_pf_config_set_groups_exec_quantums(struct xe_gt *gt, unsigned in
 	return pf_groups_cfg_set_u32_done(gt, vfid, exec_quantums, count,
 					  pf_get_groups_exec_quantums,
 					  "execution quantum",
-					  xe_sriov_pf_exec_quantum_unit, err);
+					  exec_quantum_unit, err);
 }
 
 /**
@@ -2405,6 +2359,11 @@ void xe_gt_sriov_pf_config_get_groups_exec_quantums(struct xe_gt *gt, unsigned i
 	xe_gt_assert(gt, count <= GUC_MAX_SCHED_GROUPS);
 
 	pf_get_groups_exec_quantums(gt, vfid, exec_quantums, count);
+}
+
+static const char *preempt_timeout_unit(u32 preempt_timeout)
+{
+	return preempt_timeout ? "us" : "(infinity)";
 }
 
 static int pf_provision_preempt_timeout(struct xe_gt *gt, unsigned int vfid,
@@ -2464,7 +2423,7 @@ int xe_gt_sriov_pf_config_set_preempt_timeout_locked(struct xe_gt *gt, unsigned 
 
 	return pf_config_set_u32_done(gt, vfid, preempt_timeout,
 				      pf_get_preempt_timeout(gt, vfid),
-				      "preemption timeout", xe_sriov_pf_preempt_timeout_unit, err);
+				      "preemption timeout", preempt_timeout_unit, err);
 }
 
 /**
@@ -2533,7 +2492,7 @@ static int pf_bulk_set_preempt_timeout(struct xe_gt *gt, u32 preempt_timeout,
 
 	return pf_config_bulk_set_u32_done(gt, first_vf, num_vfs, preempt_timeout,
 					   pf_get_preempt_timeout, "preemption timeout",
-					   xe_sriov_pf_preempt_timeout_unit, n, err);
+					   preempt_timeout_unit, n, err);
 }
 
 /**
@@ -2550,29 +2509,6 @@ int xe_gt_sriov_pf_config_bulk_set_preempt_timeout_locked(struct xe_gt *gt, u32 
 	unsigned int totalvfs = xe_gt_sriov_pf_get_totalvfs(gt);
 
 	return pf_bulk_set_preempt_timeout(gt, preempt_timeout, PFID, 1 + totalvfs);
-}
-
-/**
- * xe_gt_sriov_pf_config_bulk_set_vfs_preempt_timeout_locked() - Configure PT for many VFs.
- * @gt: the &xe_gt to configure
- * @vfid: starting VF identifier (can't be 0)
- * @num_vfs: number of VFs to provision
- * @preempt_timeout: requested preemption timeout in microseconds (0 is infinity)
- *
- * This function can only be called on PF with the master mutex held.
- *
- * Return: 0 on success or a negative error code on failure.
- */
-int xe_gt_sriov_pf_config_bulk_set_vfs_preempt_timeout_locked(struct xe_gt *gt, unsigned int vfid,
-							      unsigned int num_vfs,
-							      u32 preempt_timeout)
-{
-	xe_gt_assert(gt, vfid);
-
-	if (!num_vfs)
-		return 0;
-
-	return pf_bulk_set_preempt_timeout(gt, preempt_timeout, vfid, num_vfs);
 }
 
 static int pf_provision_groups_preempt_timeouts(struct xe_gt *gt, unsigned int vfid,
@@ -2636,7 +2572,7 @@ int xe_gt_sriov_pf_config_set_groups_preempt_timeouts(struct xe_gt *gt, unsigned
 	return pf_groups_cfg_set_u32_done(gt, vfid, preempt_timeouts, count,
 					  pf_get_groups_preempt_timeouts,
 					  "preempt_timeout",
-					  xe_sriov_pf_preempt_timeout_unit, err);
+					  preempt_timeout_unit, err);
 }
 
 /**
@@ -2656,6 +2592,14 @@ void xe_gt_sriov_pf_config_get_groups_preempt_timeouts(struct xe_gt *gt, unsigne
 	xe_gt_assert(gt, count <= GUC_MAX_SCHED_GROUPS);
 
 	pf_get_groups_preempt_timeouts(gt, vfid, preempt_timeouts, count);
+}
+
+static const char *sched_priority_unit(u32 priority)
+{
+	return priority == GUC_SCHED_PRIORITY_LOW ? "(low)" :
+		priority == GUC_SCHED_PRIORITY_NORMAL ? "(normal)" :
+		priority == GUC_SCHED_PRIORITY_HIGH ? "(high)" :
+		"(?)";
 }
 
 static int pf_provision_sched_priority(struct xe_gt *gt, unsigned int vfid, u32 priority)
@@ -2699,7 +2643,7 @@ int xe_gt_sriov_pf_config_set_sched_priority_locked(struct xe_gt *gt, unsigned i
 
 	return pf_config_set_u32_done(gt, vfid, priority,
 				      pf_get_sched_priority(gt, vfid),
-				      "scheduling priority", xe_sriov_pf_sched_priority_unit, err);
+				      "scheduling priority", sched_priority_unit, err);
 }
 
 /**
@@ -2765,7 +2709,7 @@ void xe_gt_sriov_pf_config_force_sched_priority_locked(struct xe_gt *gt, u32 pri
 
 	pf_config_bulk_set_u32_done(gt, PFID, 1 + total_vfs, priority,
 				    pf_get_sched_priority, "scheduling priority",
-				    xe_sriov_pf_sched_priority_unit, n, 0);
+				    sched_priority_unit, n, 0);
 }
 
 static void pf_reset_config_sched(struct xe_gt *gt, struct xe_gt_sriov_config *config)
@@ -2877,6 +2821,22 @@ int xe_gt_sriov_pf_config_set_fair_sched_locked(struct xe_gt *gt, unsigned int n
 	}
 
 	return result;
+}
+
+/**
+ * xe_gt_sriov_pf_config_set_fair_sched() - Provision PF and VFs with fair scheduling.
+ * @gt: the &xe_gt
+ * @num_vfs: number of VFs to provision (can't be 0)
+ *
+ * This function can only be called on PF.
+ *
+ * Return: 0 on success or a negative error code on failure.
+ */
+int xe_gt_sriov_pf_config_set_fair_sched(struct xe_gt *gt, unsigned int num_vfs)
+{
+	guard(mutex)(xe_gt_sriov_pf_master_mutex(gt));
+
+	return xe_gt_sriov_pf_config_set_fair_sched_locked(gt, num_vfs);
 }
 
 static int pf_provision_threshold(struct xe_gt *gt, unsigned int vfid,
@@ -3052,8 +3012,7 @@ static int pf_sanitize_lmem(struct xe_tile *tile, struct xe_bo *bo, long timeout
 		return 0;
 
 	xe_bo_lock(bo, false);
-	fence = xe_migrate_clear(m, bo, bo->ttm.resource,
-				 XE_MIGRATE_CLEAR_FLAG_FULL, false);
+	fence = xe_migrate_clear(m, bo, bo->ttm.resource, XE_MIGRATE_CLEAR_FLAG_FULL);
 	if (IS_ERR(fence)) {
 		err = PTR_ERR(fence);
 	} else if (!fence) {

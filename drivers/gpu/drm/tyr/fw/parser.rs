@@ -16,14 +16,10 @@ use core::{
 };
 
 use kernel::{
-    bitfield,
+    bits::bit_u32,
     device::Device,
-    num::{
-        casts::FromSafeCast,
-        Bounded, //
-    },
     prelude::*,
-    sizes::SizeConstants, //
+    sizes::SZ_4K, //
 };
 
 use crate::{
@@ -185,7 +181,7 @@ impl<'a> FwParser<'a> {
     /// in the binary, extracting section information needed for loading.
     pub(super) fn parse(&mut self) -> Result<KVec<ParsedSection>> {
         let fw_header = self.parse_fw_header()?;
-        let header_end = usize::from_safe_cast(fw_header.size);
+        let header_end = fw_header.size as usize;
 
         let mut parsed_sections = KVec::new();
         while self.cursor.pos() < header_end {
@@ -213,7 +209,7 @@ impl<'a> FwParser<'a> {
             }
         };
 
-        if usize::from_safe_cast(fw_header.size) > self.cursor.len() {
+        if fw_header.size as usize > self.cursor.len() {
             dev_err!(self.cursor.dev, "Firmware image is truncated");
             return Err(EINVAL);
         }
@@ -238,12 +234,12 @@ impl<'a> FwParser<'a> {
         }
 
         let entry_section = EntrySection {
-            entry_hdr: EntryHeader::from_raw(self.cursor.read_u32()?),
+            entry_hdr: EntryHeader(self.cursor.read_u32()?),
             inner: None,
         };
 
         let firmware_size = self.cursor.len();
-        let entry_size = usize::from(entry_section.entry_hdr.size());
+        let entry_size = entry_section.entry_hdr.size() as usize;
 
         if self.cursor.pos() % size_of::<u32>() != 0
             || entry_size % size_of::<u32>() != 0
@@ -295,7 +291,7 @@ impl<'a> FwParser<'a> {
                         dev_err!(
                             self.cursor.dev,
                             "Failed to handle firmware entry type: {}",
-                            entry_section.entry_hdr.entry_type_raw().get()
+                            entry_section.entry_hdr.entry_type_raw()
                         );
                         Err(EINVAL)
                     }
@@ -326,7 +322,7 @@ impl<'a> FwParser<'a> {
             return Err(EINVAL);
         }
 
-        if usize::from_safe_cast(section_hdr.data.end) > firmware_size {
+        if section_hdr.data.end as usize > firmware_size {
             dev_err!(
                 entry_cursor.dev,
                 "Firmware data range {:#x}..{:#x} exceeds firmware size {:#x}",
@@ -337,7 +333,7 @@ impl<'a> FwParser<'a> {
             return Err(EINVAL);
         }
 
-        if section_hdr.va.start % u32::SZ_4K != 0 || section_hdr.va.end % u32::SZ_4K != 0 {
+        if section_hdr.va.start as usize % SZ_4K != 0 || section_hdr.va.end as usize % SZ_4K != 0 {
             dev_err!(
                 entry_cursor.dev,
                 "Firmware virtual address range {:#x}..{:#x} is not page aligned",
@@ -530,21 +526,31 @@ struct EntrySection {
     inner: Option<ParsedSection>,
 }
 
-bitfield! {
-    /// Header for a firmware entry, packed into a single u32.
-    struct EntryHeader(u32) {
-        /// Entry type.
-        7:0 entry_type_raw;
-        /// Size in bytes.
-        15:8 size;
-        /// Optional flag.
-        31:31 optional => bool;
-    }
-}
+/// Header for a firmware entry, packed into a single u32.
+///
+/// The entry header encodes the entry type, size, and optional flag in a
+/// 32-bit value with the following layout:
+/// - Bits 0-7: Entry type
+/// - Bits 8-15: Size in bytes
+/// - Bit 31: Optional flag
+struct EntryHeader(u32);
 
 impl EntryHeader {
+    fn entry_type_raw(&self) -> u8 {
+        (self.0 & 0xff) as u8
+    }
+
     fn entry_type(&self) -> Result<EntryType> {
-        EntryType::try_from(self.entry_type_raw())
+        let v = self.entry_type_raw();
+        EntryType::try_from(v)
+    }
+
+    fn optional(&self) -> bool {
+        self.0 & bit_u32(31) != 0
+    }
+
+    fn size(&self) -> u32 {
+        self.0 >> 8 & 0xff
     }
 }
 
@@ -565,11 +571,11 @@ enum EntryType {
     BuildInfoMetadata = 6,
 }
 
-impl TryFrom<Bounded<u32, 8>> for EntryType {
+impl TryFrom<u8> for EntryType {
     type Error = Error;
 
-    fn try_from(value: Bounded<u32, 8>) -> Result<Self, Self::Error> {
-        match value.get() {
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
             0 => Ok(EntryType::Iface),
             1 => Ok(EntryType::Config),
             2 => Ok(EntryType::FutfTest),

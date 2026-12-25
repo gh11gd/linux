@@ -37,6 +37,7 @@ required:
   - vddio-supply
   - vci-supply
   - reset-gpios
+  - port
 
 additionalProperties: false
 

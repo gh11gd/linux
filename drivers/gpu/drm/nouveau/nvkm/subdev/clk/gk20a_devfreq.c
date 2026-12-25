@@ -75,16 +75,12 @@ struct gk20a_devfreq {
 static struct gk20a_devfreq *dev_to_gk20a_devfreq(struct device *dev)
 {
 	struct nouveau_drm *drm = dev_get_drvdata(dev);
-	struct nvkm_clk *clk = drm->nvkm->clk;
+	struct nvkm_subdev *subdev = nvkm_device_subdev(drm->nvkm, NVKM_SUBDEV_CLK, 0);
+	struct nvkm_clk *base = nvkm_clk(subdev);
 
 	switch (drm->nvkm->chipset) {
-	case 0x0ea: /* GK20A */
-	case 0x12b: /* GM20B */
-		return gk20a_clk(clk)->devfreq;
-	case 0x13b: /* GP10B */
-		return gp10b_clk(clk)->devfreq;
-	default:
-		return NULL;
+	case 0x13b: return gp10b_clk(base)->devfreq; break;
+	default: return gk20a_clk(base)->devfreq; break;
 	}
 }
 

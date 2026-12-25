@@ -280,10 +280,8 @@ nvkm_iccsense_oneinit(struct nvkm_subdev *subdev)
 			}
 
 			rail = kmalloc_obj(*rail);
-			if (!rail) {
-				kfree(stbl.rail);
+			if (!rail)
 				return -ENOMEM;
-			}
 
 			rail->read = read;
 			rail->sensor = sensor;
@@ -293,7 +291,6 @@ nvkm_iccsense_oneinit(struct nvkm_subdev *subdev)
 			list_add_tail(&rail->head, &iccsense->rails);
 		}
 	}
-	kfree(stbl.rail);
 	return 0;
 }
 

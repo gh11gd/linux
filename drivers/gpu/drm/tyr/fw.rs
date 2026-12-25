@@ -26,14 +26,14 @@ use kernel::{
         poll,
         Io, //
     },
-    num::{
-        casts::FromSafeCast,
-        Bounded, //
-    },
+    num::Bounded,
     prelude::*,
     str::CString,
-    time,
-    types::ScopeGuard, //
+    sync::{
+        Arc,
+        ArcBorrow, //
+    },
+    time, //
 };
 
 use crate::{
@@ -95,9 +95,7 @@ impl From<Bounded<u32, 2>> for CacheMode {
 }
 
 impl From<CacheMode> for Bounded<u32, 2> {
-    #[expect(clippy::as_conversions)]
     fn from(value: CacheMode) -> Self {
-        // CAST: `CacheMode` is `#[repr(u8)]`, so the cast is lossless.
         Bounded::try_new(value as u32).unwrap()
     }
 }
@@ -133,7 +131,7 @@ impl SectionFlags {
 }
 
 /// A parsed section of the firmware binary.
-struct Section<'a, 'res> {
+struct Section<'drm> {
     // Raw firmware section data for reset purposes
     #[expect(dead_code)]
     data: KVec<u8>,
@@ -141,41 +139,34 @@ struct Section<'a, 'res> {
     // Keep the BO backing this firmware section so that both the
     // GPU mapping and CPU mapping remain valid until the Section is dropped.
     #[expect(dead_code)]
-    mem: gem::KernelBo<'a, 'res>,
+    mem: gem::KernelBo<'drm>,
 }
 
 /// Loaded firmware with sections mapped into MCU VM.
-#[pin_data(PinnedDrop)]
-pub(crate) struct Firmware<'mmu>
-where
-    exists<'res>: 'mmu,
-{
+pub(crate) struct Firmware<'drm> {
     /// Iomem need to access registers.
-    iomem: &'mmu IoMem<'mmu>,
-
-    /// List of firmware sections.
-    #[uses('res: invariant)]
-    sections: KVec<Section<'vm, 'res>>,
+    iomem: Arc<IoMem<'drm>>,
 
     /// MCU VM.
-    #[pin]
-    #[uses('res: invariant)]
-    vm: Vm<'mmu, 'res>,
+    vm: Arc<Vm<'drm>>,
+
+    /// List of firmware sections.
+    #[expect(dead_code)]
+    sections: KVec<Section<'drm>>,
 }
 
-#[pinned_drop]
-impl PinnedDrop for Firmware<'_> {
-    fn drop(self: Pin<&mut Self>) {
+impl<'drm> Drop for Firmware<'drm> {
+    fn drop(&mut self) {
         // Stop the MCU before releasing its firmware mappings and memory.
         let _ = self.stop();
 
         // AS slots retain a VM ref, we need to kill the circular ref manually.
-        self.with_vm(|vm| vm.kill());
+        self.vm.kill();
     }
 }
 
-impl<'mmu> Firmware<'mmu> {
-    fn init_section_mem(dev: &Device, mem: &mut KernelBo<'_, '_>, data: &KVec<u8>) -> Result {
+impl<'drm> Firmware<'drm> {
+    fn init_section_mem(dev: &Device, mem: &mut KernelBo<'drm>, data: &KVec<u8>) -> Result {
         if data.is_empty() {
             return Ok(());
         }
@@ -221,59 +212,62 @@ impl<'mmu> Firmware<'mmu> {
     }
 
     /// Load firmware and map sections into MCU VM.
-    pub(crate) fn new<'a, 'res>(
-        dev: &'res Device<Bound>,
-        iomem: &'mmu IoMem<'mmu>,
-        ddev: &'a TyrDrmDevice,
-        mmu: &'mmu Mmu<'res>,
-        gpu_info: &'a GpuInfo,
-    ) -> impl PinInit<Self, Error> + use<'a, 'mmu, 'res> {
-        try_pin_init!(Self {
-            iomem,
-            vm <- Vm::new(dev, ddev, mmu, gpu_info),
-            sections: {
-                let vm = vm.get_ref();
-                vm.activate()?;
-                let guard = ScopeGuard::new(|| vm.kill());
+    pub(crate) fn new(
+        dev: &'drm Device<Bound>,
+        iomem: Arc<IoMem<'drm>>,
+        ddev: &TyrDrmDevice,
+        mmu: ArcBorrow<'_, Mmu<'drm>>,
+        gpu_info: &GpuInfo,
+    ) -> Result<Firmware<'drm>> {
+        let vm = Vm::new(dev, ddev, mmu, gpu_info)?;
+        vm.activate()?;
 
-                let (fw, parsed_sections) = Self::load(dev, ddev, gpu_info)?;
-                let mut sections = KVec::new();
-                for parsed in parsed_sections {
-                    let size =
-                        u64::from(parsed.va.end.checked_sub(parsed.va.start).ok_or(EINVAL)?);
+        let result = (|| {
+            let (fw, parsed_sections) = Self::load(dev, ddev, gpu_info)?;
+            let mut sections = KVec::new();
+            for parsed in parsed_sections {
+                let size = u64::from(parsed.va.end.checked_sub(parsed.va.start).ok_or(EINVAL)?);
 
-                    let va = u64::from(parsed.va.start);
+                let va = u64::from(parsed.va.start);
 
-                    let mut mem = KernelBo::new(
-                        ddev,
-                        vm,
-                        size,
-                        KernelBoVaAlloc::Explicit(va),
-                        parsed.vm_map_flags,
-                    )?;
+                let mut mem = KernelBo::new(
+                    ddev,
+                    vm.clone(),
+                    size,
+                    KernelBoVaAlloc::Explicit(va),
+                    parsed.vm_map_flags,
+                )?;
 
-                    let section_start = usize::from_safe_cast(parsed.data_range.start);
-                    let section_end = usize::from_safe_cast(parsed.data_range.end);
-                    let mut data = KVec::new();
+                let section_start = parsed.data_range.start as usize;
+                let section_end = parsed.data_range.end as usize;
+                let mut data = KVec::new();
 
-                    // Ensure that the firmware slice is not out of bounds.
-                    let fw_data = fw.data();
-                    let bytes = fw_data.get(section_start..section_end).ok_or(EINVAL)?;
-                    data.extend_from_slice(bytes, GFP_KERNEL)?;
+                // Ensure that the firmware slice is not out of bounds.
+                let fw_data = fw.data();
+                let bytes = fw_data.get(section_start..section_end).ok_or(EINVAL)?;
+                data.extend_from_slice(bytes, GFP_KERNEL)?;
 
-                    Self::init_section_mem(dev, &mut mem, &data)?;
+                Self::init_section_mem(dev, &mut mem, &data)?;
 
-                    sections.push(Section { data, mem }, GFP_KERNEL)?;
-                }
+                sections.push(Section { data, mem }, GFP_KERNEL)?;
+            }
 
-                guard.dismiss();
-                sections
-            },
-        })
+            Ok(Firmware {
+                iomem,
+                vm: vm.clone(),
+                sections,
+            })
+        })();
+
+        if result.is_err() {
+            vm.kill();
+        }
+
+        result
     }
 
     pub(crate) fn boot(&self) -> Result {
-        let io = self.iomem;
+        let io = &self.iomem;
 
         // Discard any stale global interrupt.
         io.write_reg(JOB_IRQ_CLEAR::zeroed().with_glb(true));
@@ -290,7 +284,7 @@ impl<'mmu> Firmware<'mmu> {
         ) {
             let status = io.read(MCU_STATUS);
             dev_err!(
-                self.with_vm(|vm| vm.dev()),
+                self.vm.dev(),
                 "MCU failed to boot, status: {:?}",
                 status.value()
             );
@@ -303,7 +297,7 @@ impl<'mmu> Firmware<'mmu> {
     }
 
     fn stop(&self) -> Result {
-        let io = self.iomem;
+        let io = &self.iomem;
         io.write_reg(MCU_CONTROL::zeroed().with_req(McuControlMode::Disable));
 
         if let Err(e) = poll::read_poll_timeout(
@@ -314,7 +308,7 @@ impl<'mmu> Firmware<'mmu> {
         ) {
             let status = io.read(MCU_STATUS);
             dev_err!(
-                self.with_vm(|vm| vm.dev()),
+                self.vm.dev(),
                 "MCU failed to stop, status: {:?}",
                 status.value()
             );

@@ -153,8 +153,7 @@ void dcn50_update_dchubp_dpp(
 			EXPANSION_MODE_ZERO,
 			plane_state->input_csc_color_matrix,
 			plane_state->color_space,
-			NULL,
-			pipe_ctx->plane_res.scl_data.upsp);
+			NULL);
 
 		if (dpp->funcs->set_cursor_matrix) {
 			dpp->funcs->set_cursor_matrix(dpp,
@@ -581,8 +580,6 @@ void dcn50_init_hw(struct dc *dc)
 
 	if (dc->ctx->dc_bios->fw_info_valid) {
 		res_pool->ref_clocks.xtalin_clock_inKhz =
-				dc->ctx->dc_bios->fw_info.pll_info.crystal_frequency;
-		res_pool->ref_clocks.dmub_timer_refclk_khz =
 				dc->ctx->dc_bios->fw_info.pll_info.crystal_frequency;
 
 		if (res_pool->hubbub) {

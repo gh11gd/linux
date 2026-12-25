@@ -651,18 +651,17 @@ static int live_emit_pte_full_ring(void *arg)
 	len = emit_pte(rq, &it, obj->pat_index, false, 0, CHUNK_SZ);
 	if (!len) {
 		err = -EINVAL;
-		goto out_timer;
+		goto out_rq;
 	}
 	if (len < 0) {
 		err = len;
-		goto out_timer;
+		goto out_rq;
 	}
 
-out_timer:
-	timer_delete_sync(&st.timer);
-	timer_destroy_on_stack(&st.timer);
 out_rq:
 	i915_request_add(rq); /* GEM_BUG_ON(rq->reserved_space > ring->space)? */
+	timer_delete_sync(&st.timer);
+	timer_destroy_on_stack(&st.timer);
 out_unpin:
 	intel_context_unpin(ce);
 out_put:

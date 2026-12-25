@@ -182,6 +182,8 @@ struct drm_gpuvm *msm_kms_init_vm(struct drm_device *dev, struct device *mdss_de
 	struct drm_gpuvm *vm;
 	struct msm_mmu *mmu;
 	struct device *mdp_dev = dev->dev;
+	struct msm_drm_private *priv = dev->dev_private;
+	struct msm_kms *kms = priv->kms;
 	struct device *iommu_dev;
 
 	/*
@@ -209,37 +211,29 @@ struct drm_gpuvm *msm_kms_init_vm(struct drm_device *dev, struct device *mdss_de
 		return vm;
 	}
 
+	msm_mmu_set_fault_handler(to_msm_vm(vm)->mmu, kms, msm_kms_fault_handler);
+
 	return vm;
 }
 
 void msm_drm_kms_unregister(struct device *dev)
 {
-	struct msm_drm_private *priv = msm_drm_get_priv(dev);
+	struct platform_device *pdev = to_platform_device(dev);
+	struct msm_drm_private *priv = platform_get_drvdata(pdev);
 	struct drm_device *ddev = priv->dev;
 
 	drm_atomic_helper_shutdown(ddev);
 }
 
-static void msm_drm_kms_destroy_event_threads(struct msm_kms *kms)
-{
-	int i;
-
-	for (i = 0; i < MAX_CRTCS; i++) {
-		if (kms->event_thread[i].worker)
-			kthread_destroy_worker(kms->event_thread[i].worker);
-		kms->event_thread[i].worker = NULL;
-	}
-}
-
 void msm_drm_kms_uninit(struct device *dev)
 {
-	struct msm_drm_private *priv = msm_drm_get_priv(dev);
+	struct platform_device *pdev = to_platform_device(dev);
+	struct msm_drm_private *priv = platform_get_drvdata(pdev);
 	struct drm_device *ddev = priv->dev;
 	struct msm_kms *kms = priv->kms;
+	int i;
 
 	BUG_ON(!kms);
-
-	msm_mmu_set_fault_handler(to_msm_vm(kms->vm)->mmu, kms, NULL);
 
 	/* We must cancel and cleanup any pending vblank enable/disable
 	 * work before msm_irq_uninstall() to avoid work re-enabling an
@@ -248,15 +242,19 @@ void msm_drm_kms_uninit(struct device *dev)
 
 	flush_workqueue(kms->wq);
 
-	msm_drm_kms_destroy_event_threads(kms);
+	/* clean up event worker threads */
+	for (i = 0; i < MAX_CRTCS; i++) {
+		if (kms->event_thread[i].worker)
+			kthread_destroy_worker(kms->event_thread[i].worker);
+	}
 
 	drm_kms_helper_poll_fini(ddev);
+
+	msm_disp_snapshot_destroy(ddev);
 
 	pm_runtime_get_sync(dev);
 	msm_irq_uninstall(ddev);
 	pm_runtime_put_sync(dev);
-
-	msm_disp_snapshot_destroy(ddev);
 
 	if (kms && kms->funcs)
 		kms->funcs->destroy(kms);
@@ -264,7 +262,7 @@ void msm_drm_kms_uninit(struct device *dev)
 
 int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
 {
-	struct msm_drm_private *priv = msm_drm_get_priv(dev);
+	struct msm_drm_private *priv = dev_get_drvdata(dev);
 	struct drm_device *ddev = priv->dev;
 	struct msm_kms *kms = priv->kms;
 	struct drm_crtc *crtc;
@@ -281,6 +279,12 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
 		return ret;
 	}
 
+	ret = priv->kms_init(ddev);
+	if (ret) {
+		DRM_DEV_ERROR(dev, "failed to load kms\n");
+		goto err_msm_uninit;
+	}
+
 	/* Enable normalization of plane zpos */
 	ddev->mode_config.normalize_zpos = true;
 
@@ -288,10 +292,10 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
 	ddev->mode_config.helper_private = &mode_config_helper_funcs;
 
 	kms->dev = ddev;
-	ret = priv->kms_init(ddev);
+	ret = kms->funcs->hw_init(kms);
 	if (ret) {
-		DRM_DEV_ERROR(dev, "failed to load kms\n");
-		goto err_destroy_snapshot;
+		DRM_DEV_ERROR(dev, "kms hw init failed: %d\n", ret);
+		goto err_msm_uninit;
 	}
 
 	drm_helper_move_panel_connectors_to_head(ddev);
@@ -307,7 +311,7 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
 			ret = PTR_ERR(ev_thread->worker);
 			DRM_DEV_ERROR(dev, "failed to create crtc_event kthread\n");
 			ev_thread->worker = NULL;
-			goto err_destroy_event_threads;
+			goto err_msm_uninit;
 		}
 
 		sched_set_fifo(ev_thread->worker->task);
@@ -316,7 +320,7 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
 	ret = drm_vblank_init(ddev, ddev->mode_config.num_crtc);
 	if (ret < 0) {
 		DRM_DEV_ERROR(dev, "failed to initialize vblank\n");
-		goto err_destroy_event_threads;
+		goto err_msm_uninit;
 	}
 
 	pm_runtime_get_sync(dev);
@@ -324,33 +328,20 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
 	pm_runtime_put_sync(dev);
 	if (ret < 0) {
 		DRM_DEV_ERROR(dev, "failed to install IRQ handler\n");
-		goto err_destroy_event_threads;
+		goto err_msm_uninit;
 	}
 
-	ret = drm_mode_config_create_initial_state(ddev);
-	if (ret)
-		goto err_destroy_event_threads;
-
-	msm_mmu_set_fault_handler(to_msm_vm(kms->vm)->mmu, kms, msm_kms_fault_handler);
+	drm_mode_config_reset(ddev);
 
 	return 0;
 
-err_destroy_event_threads:
-	msm_drm_kms_destroy_event_threads(kms);
-	msm_disp_snapshot_destroy(ddev);
-	kms->funcs->destroy(kms);
-
-	return ret;
-
-err_destroy_snapshot:
-	msm_disp_snapshot_destroy(ddev);
-
+err_msm_uninit:
 	return ret;
 }
 
 int msm_kms_pm_prepare(struct device *dev)
 {
-	struct msm_drm_private *priv = msm_drm_get_priv(dev);
+	struct msm_drm_private *priv = dev_get_drvdata(dev);
 	struct drm_device *ddev = priv ? priv->dev : NULL;
 
 	if (!priv || !priv->kms)
@@ -361,7 +352,7 @@ int msm_kms_pm_prepare(struct device *dev)
 
 void msm_kms_pm_complete(struct device *dev)
 {
-	struct msm_drm_private *priv = msm_drm_get_priv(dev);
+	struct msm_drm_private *priv = dev_get_drvdata(dev);
 	struct drm_device *ddev = priv ? priv->dev : NULL;
 
 	if (!priv || !priv->kms)
@@ -372,7 +363,7 @@ void msm_kms_pm_complete(struct device *dev)
 
 void msm_kms_shutdown(struct platform_device *pdev)
 {
-	struct msm_drm_private *priv = msm_drm_get_priv(&pdev->dev);
+	struct msm_drm_private *priv = platform_get_drvdata(pdev);
 	struct drm_device *drm = priv ? priv->dev : NULL;
 
 	/*
@@ -388,7 +379,8 @@ void msm_kms_shutdown(struct platform_device *pdev)
 
 void msm_drm_kms_post_init(struct device *dev)
 {
-	struct msm_drm_private *priv = msm_drm_get_priv(dev);
+	struct platform_device *pdev = to_platform_device(dev);
+	struct msm_drm_private *priv = platform_get_drvdata(pdev);
 	struct drm_device *ddev = priv->dev;
 
 	drm_kms_helper_poll_init(ddev);

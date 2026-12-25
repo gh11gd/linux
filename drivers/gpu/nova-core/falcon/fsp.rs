@@ -15,7 +15,6 @@ use kernel::{
         Io,
         Mmio, //
     },
-    num::casts::FromSafeCast,
     prelude::*,
     sizes::SZ_1K,
     time::Delta,
@@ -30,6 +29,7 @@ use crate::{
         Falcon,
         FalconEngine, //
     },
+    num,
     regs, //
 };
 
@@ -166,7 +166,7 @@ impl<'a> Falcon<'a, Fsp> {
             Delta::from_millis(10),
             Delta::from_millis(FSP_MSG_TIMEOUT_MS),
         )
-        .map(usize::from_safe_cast)?;
+        .map(num::u32_as_usize)?;
 
         // Don't blindly allocate more than the maximum we expect from FSP.
         if msg_size > FSP_EMEM_CHANNEL_0_SIZE {

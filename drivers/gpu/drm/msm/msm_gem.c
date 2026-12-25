@@ -28,7 +28,7 @@ MODULE_IMPORT_NS("DMA_BUF");
 static void update_device_mem(struct msm_drm_private *priv, ssize_t size)
 {
 	uint64_t total_mem = atomic64_add_return(size, &priv->total_mem);
-	trace_gpu_mem_total(priv->dev->primary->index, 0, total_mem);
+	trace_gpu_mem_total(0, 0, total_mem);
 }
 
 static void update_ctx_mem(struct drm_file *file, ssize_t size)
@@ -37,8 +37,7 @@ static void update_ctx_mem(struct drm_file *file, ssize_t size)
 	uint64_t ctx_mem = atomic64_add_return(size, &ctx->ctx_mem);
 
 	rcu_read_lock(); /* Locks file->pid! */
-	trace_gpu_mem_total(file->minor->dev->primary->index,
-			    pid_nr(rcu_dereference(file->pid)), ctx_mem);
+	trace_gpu_mem_total(0, pid_nr(rcu_dereference(file->pid)), ctx_mem);
 	rcu_read_unlock();
 
 }
@@ -117,6 +116,34 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
 #endif
 }
 
+/*
+ * Cache sync.. this is a bit over-complicated, to fit dma-mapping
+ * API.  Really GPU cache is out of scope here (handled on cmdstream)
+ * and all we need to do is invalidate newly allocated pages before
+ * mapping to CPU as uncached/writecombine.
+ *
+ * On top of this, we have the added headache, that depending on
+ * display generation, the display's iommu may be wired up to either
+ * the toplevel drm device (mdss), or to the mdp sub-node, meaning
+ * that here we either have dma-direct or iommu ops.
+ *
+ * Let this be a cautionary tail of abstraction gone wrong.
+ */
+
+static void sync_for_device(struct msm_gem_object *msm_obj)
+{
+	struct device *dev = msm_obj->base.dev->dev;
+
+	dma_map_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
+}
+
+static void sync_for_cpu(struct msm_gem_object *msm_obj)
+{
+	struct device *dev = msm_obj->base.dev->dev;
+
+	dma_unmap_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
+}
+
 static void update_lru_active(struct drm_gem_object *obj)
 {
 	struct msm_drm_private *priv = obj->dev->dev_private;
@@ -163,7 +190,6 @@ static void update_lru(struct drm_gem_object *obj)
 static struct page **get_pages(struct drm_gem_object *obj)
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
-	int ret = 0;
 
 	msm_gem_assert_locked(obj);
 
@@ -174,7 +200,6 @@ static struct page **get_pages(struct drm_gem_object *obj)
 		struct drm_device *dev = obj->dev;
 		struct page **p;
 		size_t npages = obj->size >> PAGE_SHIFT;
-		unsigned map_attrs = DMA_ATTR_SKIP_CPU_SYNC;
 
 		p = drm_gem_get_pages(obj);
 
@@ -184,47 +209,29 @@ static struct page **get_pages(struct drm_gem_object *obj)
 			return p;
 		}
 
+		update_device_mem(dev->dev_private, obj->size);
+
 		msm_obj->pages = p;
 
 		msm_obj->sgt = drm_prime_pages_to_sg(obj->dev, p, npages);
 		if (IS_ERR(msm_obj->sgt)) {
+			void *ptr = ERR_CAST(msm_obj->sgt);
+
 			DRM_DEV_ERROR(dev->dev, "failed to allocate sgt\n");
-			ret = PTR_ERR(msm_obj->sgt);
-			goto error;
+			msm_obj->sgt = NULL;
+			return ptr;
 		}
 
-		/* For non-cached buffers, ensure the new pages are clean. */
+		/* For non-cached buffers, ensure the new pages are clean
+		 * because display controller, GPU, etc. are not coherent:
+		 */
 		if (msm_obj->flags & MSM_BO_WC)
-			map_attrs = 0;
-
-		ret = dma_map_sgtable(drm_dev_dma_dev(obj->dev),
-				      msm_obj->sgt,
-				      DMA_BIDIRECTIONAL,
-				      map_attrs);
-		if (ret) {
-			DRM_DEV_ERROR(dev->dev, "could not map sgtable: %d\n", ret);
-			goto error;
-		}
-
-		update_device_mem(dev->dev_private, obj->size);
+			sync_for_device(msm_obj);
 
 		update_lru(obj);
 	}
 
 	return msm_obj->pages;
-
-error:
-	if (!IS_ERR(msm_obj->sgt)) {
-		sg_free_table(msm_obj->sgt);
-		kfree(msm_obj->sgt);
-		msm_obj->sgt = NULL;
-	}
-	msm_obj->sgt = NULL;
-
-	drm_gem_put_pages(obj, msm_obj->pages, false, false);
-	msm_obj->pages = NULL;
-
-	return ERR_PTR(ret);
 }
 
 static void put_pages(struct drm_gem_object *obj)
@@ -239,22 +246,18 @@ static void put_pages(struct drm_gem_object *obj)
 		drm_gpuvm_bo_gem_evict(obj, true);
 
 	if (msm_obj->pages) {
-		unsigned unmap_attrs = DMA_ATTR_SKIP_CPU_SYNC;
+		if (msm_obj->sgt) {
+			/* For non-cached buffers, ensure the new
+			 * pages are clean because display controller,
+			 * GPU, etc. are not coherent:
+			 */
+			if (msm_obj->flags & MSM_BO_WC)
+				sync_for_cpu(msm_obj);
 
-		/* For non-cached buffers, ensure the new
-		 * pages are clean:
-		 */
-		if (msm_obj->flags & MSM_BO_WC)
-			unmap_attrs = 0;
-
-		dma_unmap_sgtable(drm_dev_dma_dev(obj->dev),
-				  msm_obj->sgt,
-				  DMA_BIDIRECTIONAL,
-				  unmap_attrs);
-
-		sg_free_table(msm_obj->sgt);
-		kfree(msm_obj->sgt);
-		msm_obj->sgt = NULL;
+			sg_free_table(msm_obj->sgt);
+			kfree(msm_obj->sgt);
+			msm_obj->sgt = NULL;
+		}
 
 		update_device_mem(obj->dev->dev_private, -obj->size);
 
@@ -352,6 +355,8 @@ static vm_fault_t msm_gem_fault(struct vm_fault *vmf)
 	struct page **pages;
 	unsigned long pfn;
 	pgoff_t pgoff;
+	int err;
+	vm_fault_t ret;
 
 	if (drm_WARN_ON_ONCE(obj->dev, drm_gem_is_imported(obj)))
 		return VM_FAULT_SIGBUS;
@@ -360,30 +365,38 @@ static vm_fault_t msm_gem_fault(struct vm_fault *vmf)
 	 * vm_ops.open/drm_gem_mmap_obj and close get and put
 	 * a reference on obj. So, we dont need to hold one here.
 	 */
-	ACQUIRE(gem_lock_intr, lock)(obj);
-	if (ACQUIRE_ERR(gem_lock_intr, &lock)) {
-		return VM_FAULT_NOPAGE;
+	err = msm_gem_lock_interruptible(obj);
+	if (err) {
+		ret = VM_FAULT_NOPAGE;
+		goto out;
 	}
 
 	if (GEM_WARN_ON(msm_obj->madv != MSM_MADV_WILLNEED)) {
+		msm_gem_unlock(obj);
 		return VM_FAULT_SIGBUS;
 	}
 
 	/* make sure we have pages attached now */
 	pages = get_pages(obj);
 	if (IS_ERR(pages)) {
-		return vmf_error(PTR_ERR(pages));
+		ret = vmf_error(PTR_ERR(pages));
+		goto out_unlock;
 	}
 
-	pgoff = linear_page_index(vma, vmf->address) -
-		drm_vma_node_start(&obj->vma_node);
+	/* We don't use vmf->pgoff since that has the fake offset: */
+	pgoff = linear_page_delta(vma, vmf->address);
 
 	pfn = page_to_pfn(pages[pgoff]);
 
 	VERB("Inserting %p pfn %lx, pa %lx", (void *)vmf->address,
 			pfn, pfn << PAGE_SHIFT);
 
-	return vmf_insert_pfn(vma, vmf->address, pfn);
+	ret = vmf_insert_pfn(vma, vmf->address, pfn);
+
+out_unlock:
+	msm_gem_unlock(obj);
+out:
+	return ret;
 }
 
 
@@ -769,8 +782,13 @@ void *msm_gem_get_vaddr_locked(struct drm_gem_object *obj)
 
 void *msm_gem_get_vaddr(struct drm_gem_object *obj)
 {
-	guard(gem_lock)(obj);
-	return msm_gem_get_vaddr_locked(obj);
+	void *ret;
+
+	msm_gem_lock(obj);
+	ret = msm_gem_get_vaddr_locked(obj);
+	msm_gem_unlock(obj);
+
+	return ret;
 }
 
 /*
@@ -797,8 +815,9 @@ void msm_gem_put_vaddr_locked(struct drm_gem_object *obj)
 
 void msm_gem_put_vaddr(struct drm_gem_object *obj)
 {
-	guard(gem_lock)(obj);
+	msm_gem_lock(obj);
 	msm_gem_put_vaddr_locked(obj);
+	msm_gem_unlock(obj);
 }
 
 /* Update madvise status, returns true if not purged, else
@@ -809,8 +828,9 @@ int msm_gem_madvise(struct drm_gem_object *obj, unsigned madv)
 	struct drm_device *dev = obj->dev;
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 
-	guard(gem_lock)(obj);
-	guard(mutex)(&dev->gem_lru_mutex);
+	msm_gem_lock(obj);
+
+	mutex_lock(&dev->gem_lru_mutex);
 
 	if (msm_obj->madv != __MSM_MADV_PURGED)
 		msm_obj->madv = madv;
@@ -821,6 +841,10 @@ int msm_gem_madvise(struct drm_gem_object *obj, unsigned madv)
 	 * between inactive lists
 	 */
 	update_lru_locked(obj);
+
+	mutex_unlock(&dev->gem_lru_mutex);
+
+	msm_gem_unlock(obj);
 
 	return (madv != __MSM_MADV_PURGED);
 }

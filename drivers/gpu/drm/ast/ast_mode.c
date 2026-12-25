@@ -1073,9 +1073,7 @@ int ast_mode_config_init(struct ast_device *ast)
 	if (ret)
 		return ret;
 
-	ret = drm_mode_config_create_initial_state(dev);
-	if (ret)
-		return ret;
+	drm_mode_config_reset(dev);
 	drmm_kms_helper_poll_init(dev);
 
 	return 0;

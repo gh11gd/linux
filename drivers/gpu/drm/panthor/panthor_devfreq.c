@@ -12,7 +12,6 @@
 
 #include "panthor_devfreq.h"
 #include "panthor_device.h"
-#include "panthor_hw.h"
 
 /**
  * struct panthor_devfreq - Device frequency management
@@ -154,9 +153,6 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
 		return -ENOMEM;
 
 	ptdev->devfreq = pdevfreq;
-
-	if (panthor_hw_is_devfreq_disabled(ptdev))
-		return 0;
 
 	/*
 	 * The power domain associated with the GPU may have already added an
@@ -328,10 +324,9 @@ unsigned long panthor_devfreq_get_freq(struct panthor_device *ptdev)
 	int ret;
 
 	if (!pdevfreq->devfreq)
-		ret = panthor_devfreq_get_cur_freq(ptdev->base.dev, &freq);
-	else
-		ret = pdevfreq->devfreq->profile->get_cur_freq(ptdev->base.dev, &freq);
+		return 0;
 
+	ret = pdevfreq->devfreq->profile->get_cur_freq(ptdev->base.dev, &freq);
 	if (ret)
 		return 0;
 

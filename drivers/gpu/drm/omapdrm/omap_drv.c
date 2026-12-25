@@ -299,7 +299,6 @@ static int omap_global_obj_init(struct drm_device *dev)
 	struct omap_drm_private *priv = dev->dev_private;
 
 	drm_atomic_private_obj_init(dev, &priv->glob_obj,
-				    "omap_global",
 				    &omap_global_state_funcs);
 	return 0;
 }
@@ -536,9 +535,7 @@ static int omap_modeset_init(struct drm_device *dev)
 	dev->mode_config.funcs = &omap_mode_config_funcs;
 	dev->mode_config.helper_private = &omap_mode_config_helper_funcs;
 
-	ret = drm_mode_config_create_initial_state(dev);
-	if (ret)
-		return ret;
+	drm_mode_config_reset(dev);
 
 	omap_drm_irq_install(dev);
 

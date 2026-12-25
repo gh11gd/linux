@@ -1245,9 +1245,7 @@ static int host1x_drm_probe(struct host1x_device *dev)
 	if (err < 0)
 		goto hub;
 
-	err = drm_mode_config_create_initial_state(drm);
-	if (err)
-		goto hub;
+	drm_mode_config_reset(drm);
 
 	/*
 	 * Only take over from a potential firmware framebuffer if any CRTCs

@@ -164,16 +164,15 @@ void dcn32_enable_power_gating_plane(
 		REG_SET(DC_IP_REQUEST_CNTL, 0, IP_REQUEST_EN, 0);
 }
 
-void dcn32_hubp_pg_control(struct dce_hwseq *hws, unsigned int hubp_inst, bool power_on,
-		bool disable_power_gate, bool ignore_pg)
+void dcn32_hubp_pg_control(struct dce_hwseq *hws, unsigned int hubp_inst, bool power_on)
 {
 	uint32_t power_gate = power_on ? 0 : 1;
 	uint32_t pwr_status = power_on ? 0 : 2;
 
-	if (disable_power_gate)
+	if (hws->ctx->dc->debug.disable_hubp_power_gate)
 		return;
 
-	if (ignore_pg)
+	if (hws->ctx->dc->debug.ignore_pg)
 		return;
 
 	if (REG(DOMAIN0_PG_CONFIG) == 0)
@@ -466,21 +465,25 @@ bool dcn32_set_mpc_shaper_3dlut(struct dpp *dpp, struct mpc *mpc,
 	return result;
 }
 
-bool dcn32_set_mcm_luts(const struct set_mcm_luts_params *params)
+bool dcn32_set_mcm_luts(struct dc *dc, struct dpp *dpp, struct hubp *hubp,
+	struct hubp *primary_hubp, struct mpc *mpc, int mpcc_id,
+	struct dc_stream_state *stream,
+	struct dc_plane_state *plane_state)
 {
-	struct dpp *dpp = params->dpp;
-	struct mpc *mpc = params->mpc;
-	int mpcc_id = params->mpcc_id;
 	bool rval, result;
 	const struct pwl_params *lut_params = NULL;
-	const struct dc_plane_cm *cm = params->cm;
+
+	(void)dc;
+	(void)hubp;
+	(void)primary_hubp;
+	(void)stream;
 
 	// 1D LUT
-	if (cm->blend_func.type == TF_TYPE_HWPWL)
-		lut_params = &cm->blend_func.pwl;
-	else if (cm->blend_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
+	if (plane_state->cm.blend_func.type == TF_TYPE_HWPWL)
+		lut_params = &plane_state->cm.blend_func.pwl;
+	else if (plane_state->cm.blend_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
 		result = cm3_helper_translate_curve_to_degamma_hw_format(
-			&cm->blend_func,
+			&plane_state->cm.blend_func,
 			&dpp->regamma_params);
 		if (!result)
 			return result;
@@ -491,12 +494,12 @@ bool dcn32_set_mcm_luts(const struct set_mcm_luts_params *params)
 	lut_params = NULL;
 
 	// Shaper
-	if (cm->shaper_func.type == TF_TYPE_HWPWL)
-		lut_params = &cm->shaper_func.pwl;
-	else if (cm->shaper_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
+	if (plane_state->cm.shaper_func.type == TF_TYPE_HWPWL)
+		lut_params = &plane_state->cm.shaper_func.pwl;
+	else if (plane_state->cm.shaper_func.type == TF_TYPE_DISTRIBUTED_POINTS) {
 		// TODO: dpp replace
-		rval = cm3_helper_translate_curve_to_hw_format(dpp->ctx,
-			&cm->shaper_func,
+		rval = cm3_helper_translate_curve_to_hw_format(plane_state->ctx,
+			&plane_state->cm.shaper_func,
 			&dpp->shaper_params,
 			true);
 		lut_params = rval ? &dpp->shaper_params : NULL;
@@ -505,8 +508,8 @@ bool dcn32_set_mcm_luts(const struct set_mcm_luts_params *params)
 	mpc->funcs->program_shaper(mpc, lut_params, mpcc_id);
 
 	// 3D
-	if (cm->lut3d_func.state.bits.initialized == 1)
-		result = mpc->funcs->program_3dlut(mpc, &cm->lut3d_func.lut_3d, mpcc_id);
+	if (plane_state->cm.lut3d_func.state.bits.initialized == 1)
+		result = mpc->funcs->program_3dlut(mpc, &plane_state->cm.lut3d_func.lut_3d, mpcc_id);
 	else
 		result = mpc->funcs->program_3dlut(mpc, NULL, mpcc_id);
 
@@ -533,32 +536,32 @@ static bool is_source_pixel_format_linear(enum surface_pixel_format format)
 
 bool dcn32_set_input_transfer_func(struct set_input_transfer_func_params *params)
 {
-	struct dce_hwseq *hws = params->hws;
+	struct dce_hwseq *hws = params->dc->hwseq;
 	struct dpp *dpp = params->dpp;
-	const struct dc_transfer_func *in_tf = params->in_transfer_func;
+	struct dc_plane_state *plane_state = params->plane_state;
 
 	enum dc_transfer_func_predefined tf;
 	bool result = true;
 	const struct pwl_params *pwl_params = NULL;
 
-	if (params->mpc == NULL || in_tf == NULL)
+	if (params->mpc == NULL || plane_state == NULL)
 		return false;
 
 	tf = TRANSFER_FUNCTION_UNITY;
 
-	if (in_tf->type == TF_TYPE_PREDEFINED)
-		tf = in_tf->tf;
+	if (plane_state->in_transfer_func.type == TF_TYPE_PREDEFINED)
+		tf = plane_state->in_transfer_func.tf;
 
 	if (dpp->funcs->dpp_set_pregam_state)
-		dpp->funcs->dpp_set_pregam_state(dpp, tf, params->scaling_linearity,
-				is_source_pixel_format_linear(params->format));
+		dpp->funcs->dpp_set_pregam_state(dpp, tf, plane_state->scaling_linearity,
+				is_source_pixel_format_linear(plane_state->format));
 	else
 		dpp->funcs->dpp_set_pre_degam(dpp, tf);
 
-	if (in_tf->type == TF_TYPE_HWPWL)
-		pwl_params = &in_tf->pwl;
-	else if (in_tf->type == TF_TYPE_DISTRIBUTED_POINTS &&
-		cm3_helper_translate_curve_to_degamma_hw_format(in_tf,
+	if (plane_state->in_transfer_func.type == TF_TYPE_HWPWL)
+		pwl_params = &plane_state->in_transfer_func.pwl;
+	else if (plane_state->in_transfer_func.type == TF_TYPE_DISTRIBUTED_POINTS &&
+		cm3_helper_translate_curve_to_degamma_hw_format(&plane_state->in_transfer_func,
 								&dpp->degamma_params))
 		pwl_params = &dpp->degamma_params;
 
@@ -567,46 +570,20 @@ bool dcn32_set_input_transfer_func(struct set_input_transfer_func_params *params
 	/* MCM and RMCM are mutually exclusive - tear the inactive one out before programming
 	 * the active one, which then owns the shared HUBP 3DLUT fast load.
 	 */
-	if (params->rmcm_enable && hws->funcs.set_rmcm_luts) {
-		const struct set_rmcm_luts_params rmcm_params = {
-			.dpp = params->dpp,
-			.hubp = params->hubp,
-			.rmcm = params->rmcm,
-			.rmcm_pool = params->rmcm_pool,
-			.rmcm_count = params->rmcm_count,
-			.mpcc_id = params->mpcc_id,
-			.shaper_enable = params->shaper_enable,
-			.lut3d_enable = params->lut3d_enable,
-			.lut3d_dma_enable = params->lut3d_dma_enable,
-			.cm = params->cm,
-		};
-
+	if (plane_state->cm.flags.bits.rmcm_enable && hws->funcs.set_rmcm_luts) {
 		if (hws->funcs.disable_mcm_luts)
 			hws->funcs.disable_mcm_luts(params->mpc, params->mpcc_id);
 
-		result = hws->funcs.set_rmcm_luts(&rmcm_params);
+		result = hws->funcs.set_rmcm_luts(params);
 	} else {
 		if (hws->funcs.disable_rmcm_luts)
-			hws->funcs.disable_rmcm_luts(params->rmcm_pool, params->rmcm_count,
-					params->rmcm, params->hubp, params->mpcc_id);
+			hws->funcs.disable_rmcm_luts(params->dc, params->rmcm,
+					params->hubp, params->mpcc_id);
 
-		if (hws->funcs.set_mcm_luts) {
-			const struct set_mcm_luts_params mcm_params = {
-				.dpp = params->dpp,
-				.hubp = params->hubp,
-				.primary_hubp = params->primary_hubp,
-				.mpc = params->mpc,
-				.mpcc_id = params->mpcc_id,
-				.blend_enable = params->blend_enable,
-				.shaper_enable = params->shaper_enable,
-				.lut3d_enable = params->lut3d_enable,
-				.lut3d_dma_enable = params->lut3d_dma_enable,
-				.rmcm_enable = params->rmcm_enable,
-				.cm = params->cm,
-			};
-
-			result = hws->funcs.set_mcm_luts(&mcm_params);
-		}
+		if (hws->funcs.set_mcm_luts)
+			result = hws->funcs.set_mcm_luts(params->dc, dpp, params->hubp,
+				params->primary_hubp, params->mpc, params->mpcc_id,
+				params->stream, plane_state);
 	}
 
 	return result;
@@ -869,8 +846,6 @@ void dcn32_init_hw(struct dc *dc)
 
 	if (dc->ctx->dc_bios->fw_info_valid) {
 		res_pool->ref_clocks.xtalin_clock_inKhz =
-				dc->ctx->dc_bios->fw_info.pll_info.crystal_frequency;
-		res_pool->ref_clocks.dmub_timer_refclk_khz =
 				dc->ctx->dc_bios->fw_info.pll_info.crystal_frequency;
 
 		if (res_pool->hubbub) {
@@ -1488,8 +1463,11 @@ void dcn32_disable_link_output(struct dc_link *link,
 	else if (dmcu != NULL && dmcu->funcs->lock_phy)
 		dmcu->funcs->lock_phy(dmcu);
 
-	link_hwss->disable_link_output(link, link_res, signal);
-	link->phy_state.symclk_state = SYMCLK_OFF_TX_OFF;
+	if (!(signal == SIGNAL_TYPE_EDP &&
+		link->forced_psr_active)) {
+		link_hwss->disable_link_output(link, link_res, signal);
+		link->phy_state.symclk_state = SYMCLK_OFF_TX_OFF;
+	}
 	/*
 	 * Add the logic to extract BOTH power up and power down sequences
 	 * from enable/disable link output and only call edp panel control

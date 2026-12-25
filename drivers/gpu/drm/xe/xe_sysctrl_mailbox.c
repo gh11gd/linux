@@ -6,12 +6,11 @@
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
 #include <linux/minmax.h>
-#include <linux/sprintf.h>
+#include <linux/slab.h>
 #include <linux/string.h>
 
 #include "regs/xe_sysctrl_regs.h"
 #include "xe_device.h"
-#include "xe_log.h"
 #include "xe_mmio.h"
 #include "xe_pm.h"
 #include "xe_printk.h"
@@ -24,43 +23,41 @@ struct xe_sysctrl_mailbox_msg_hdr {
 };
 
 #define XE_SYSCTRL_HDR_GROUP_ID(hdr) \
-	REG_FIELD_GET(SYSCTRL_HDR_GROUP_ID_MASK, (hdr)->data)
+	FIELD_GET(SYSCTRL_HDR_GROUP_ID_MASK, (hdr)->data)
 
 #define XE_SYSCTRL_HDR_COMMAND(hdr) \
-	REG_FIELD_GET(SYSCTRL_HDR_COMMAND_MASK, (hdr)->data)
+	FIELD_GET(SYSCTRL_HDR_COMMAND_MASK, (hdr)->data)
 
 #define XE_SYSCTRL_HDR_IS_RESPONSE(hdr) \
-	REG_FIELD_GET(SYSCTRL_HDR_IS_RESPONSE, (hdr)->data)
+	FIELD_GET(SYSCTRL_HDR_IS_RESPONSE, (hdr)->data)
 
 #define XE_SYSCTRL_HDR_RESULT(hdr) \
-	REG_FIELD_GET(SYSCTRL_HDR_RESULT_MASK, (hdr)->data)
+	FIELD_GET(SYSCTRL_HDR_RESULT_MASK, (hdr)->data)
 
-static int sysctrl_wait_bit_clear(struct xe_sysctrl *sc, u32 bit_mask,
-				  unsigned int timeout_ms, u32 *out_val)
+static bool sysctrl_wait_bit_clear(struct xe_sysctrl *sc, u32 bit_mask,
+				   unsigned int timeout_ms)
 {
-	return xe_mmio_wait32_not(sc->mmio, SYSCTRL_MB_CTRL, bit_mask, bit_mask,
-				  timeout_ms * 1000, out_val, false);
+	int ret;
+
+	ret = xe_mmio_wait32_not(sc->mmio, SYSCTRL_MB_CTRL, bit_mask, bit_mask,
+				 timeout_ms * 1000, NULL, false);
+
+	return ret == 0;
 }
 
-static int sysctrl_wait_bit_set(struct xe_sysctrl *sc, u32 bit_mask,
-				unsigned int timeout_ms, u32 *out_val)
+static bool sysctrl_wait_bit_set(struct xe_sysctrl *sc, u32 bit_mask,
+				 unsigned int timeout_ms)
 {
-	return xe_mmio_wait32(sc->mmio, SYSCTRL_MB_CTRL, bit_mask, bit_mask,
-			      timeout_ms * 1000, out_val, false);
+	int ret;
+
+	ret = xe_mmio_wait32(sc->mmio, SYSCTRL_MB_CTRL, bit_mask, bit_mask,
+			     timeout_ms * 1000, NULL, false);
+
+	return ret == 0;
 }
 
-static void sysctrl_mb_ctrl_desc(u32 ctrl_reg, char *buf, size_t size)
-{
-	scnprintf(buf, size, "frame=%u/%u busy=%d resp=%d ctrl=%#010x",
-		  REG_FIELD_GET(SYSCTRL_FRAME_CURRENT_MASK, ctrl_reg),
-		  REG_FIELD_GET(SYSCTRL_FRAME_TOTAL_MASK, ctrl_reg),
-		  !!(ctrl_reg & SYSCTRL_MB_CTRL_RUN_BUSY),
-		  !!(ctrl_reg & SYSCTRL_MB_CTRL_RUN_BUSY_OUT),
-		  ctrl_reg);
-}
-
-static void sysctrl_write_frame(struct xe_sysctrl *sc, const void *frame,
-				size_t len)
+static int sysctrl_write_frame(struct xe_sysctrl *sc, const void *frame,
+			       size_t len)
 {
 	static const struct xe_reg regs[] = {
 		SYSCTRL_MB_DATA0, SYSCTRL_MB_DATA1, SYSCTRL_MB_DATA2, SYSCTRL_MB_DATA3
@@ -76,10 +73,12 @@ static void sysctrl_write_frame(struct xe_sysctrl *sc, const void *frame,
 
 	for (i = 0; i < dw; i++)
 		xe_mmio_write32(sc->mmio, regs[i], val[i]);
+
+	return 0;
 }
 
-static void sysctrl_read_frame(struct xe_sysctrl *sc, void *frame,
-			       size_t len)
+static int sysctrl_read_frame(struct xe_sysctrl *sc, void *frame,
+			      size_t len)
 {
 	static const struct xe_reg regs[] = {
 		SYSCTRL_MB_DATA0, SYSCTRL_MB_DATA1, SYSCTRL_MB_DATA2, SYSCTRL_MB_DATA3
@@ -95,6 +94,8 @@ static void sysctrl_read_frame(struct xe_sysctrl *sc, void *frame,
 		val[i] = xe_mmio_read32(sc->mmio, regs[i]);
 
 	memcpy(frame, val, len);
+
+	return 0;
 }
 
 static void sysctrl_clear_response(struct xe_sysctrl *sc)
@@ -102,51 +103,55 @@ static void sysctrl_clear_response(struct xe_sysctrl *sc)
 	xe_mmio_rmw32(sc->mmio, SYSCTRL_MB_CTRL, SYSCTRL_MB_CTRL_RUN_BUSY_OUT, 0);
 }
 
-static size_t sysctrl_prepare_command(struct xe_sysctrl *sc,
-				      u8 group_id, u8 command,
-				      const void *data_in, size_t data_in_len)
+static int sysctrl_prepare_command(struct xe_device *xe,
+				   u8 group_id, u8 command,
+				   const void *data_in, size_t data_in_len,
+				   u8 **mbox_cmd, size_t *cmd_size)
 {
 	struct xe_sysctrl_mailbox_msg_hdr *hdr;
-	struct xe_device *xe = sc_to_xe(sc);
-
-	lockdep_assert_held(&sc->cmd_lock);
+	size_t size;
+	u8 *buffer;
 
 	xe_assert(xe, command <= SYSCTRL_HDR_COMMAND_MAX);
 
-	xe_assert(xe, data_in_len <= XE_SYSCTRL_MB_MAX_MESSAGE_SIZE - sizeof(*hdr));
+	if (data_in_len > XE_SYSCTRL_MB_MAX_MESSAGE_SIZE - sizeof(*hdr)) {
+		xe_err(xe, "sysctrl: Input data too large: %zu bytes\n", data_in_len);
+		return -EINVAL;
+	}
 
-	hdr = (struct xe_sysctrl_mailbox_msg_hdr *)sc->cmd_buf;
-	hdr->data = REG_FIELD_PREP(SYSCTRL_HDR_GROUP_ID_MASK, group_id) |
-		    REG_FIELD_PREP(SYSCTRL_HDR_COMMAND_MASK, command);
+	size = sizeof(*hdr) + data_in_len;
+
+	buffer = kmalloc(size, GFP_KERNEL);
+	if (!buffer)
+		return -ENOMEM;
+
+	hdr = (struct xe_sysctrl_mailbox_msg_hdr *)buffer;
+	hdr->data = FIELD_PREP(SYSCTRL_HDR_GROUP_ID_MASK, group_id) |
+		    FIELD_PREP(SYSCTRL_HDR_COMMAND_MASK, command);
 
 	if (data_in && data_in_len)
-		memcpy(sc->cmd_buf + sizeof(*hdr), data_in, data_in_len);
+		memcpy(buffer + sizeof(*hdr), data_in, data_in_len);
 
-	return sizeof(*hdr) + data_in_len;
+	*mbox_cmd = buffer;
+	*cmd_size = size;
+
+	return 0;
 }
 
 static int sysctrl_send_frames(struct xe_sysctrl *sc,
 			       const u8 *mbox_cmd,
 			       size_t cmd_size, unsigned int timeout_ms)
 {
-	const struct xe_sysctrl_mailbox_msg_hdr *hdr =
-		(const struct xe_sysctrl_mailbox_msg_hdr *)mbox_cmd;
 	struct xe_device *xe = sc_to_xe(sc);
 	u32 ctrl_reg, total_frames, frame;
 	size_t bytes_sent, frame_size;
-	char ctrl_desc[48];
 	bool phase;
-	int ret;
 
 	total_frames = DIV_ROUND_UP(cmd_size, XE_SYSCTRL_MB_FRAME_SIZE);
 
-	ret = sysctrl_wait_bit_clear(sc, SYSCTRL_MB_CTRL_RUN_BUSY, timeout_ms, &ctrl_reg);
-	if (ret) {
-		sysctrl_mb_ctrl_desc(ctrl_reg, ctrl_desc, sizeof(ctrl_desc));
-		xe_log_err(xe, SYSCTRL, ret, "Mailbox busy %#x.%#x %s\n",
-			   XE_SYSCTRL_HDR_GROUP_ID(hdr), XE_SYSCTRL_HDR_COMMAND(hdr),
-			   ctrl_desc);
-		return ret;
+	if (!sysctrl_wait_bit_clear(sc, SYSCTRL_MB_CTRL_RUN_BUSY, timeout_ms)) {
+		xe_err(xe, "sysctrl: Mailbox busy\n");
+		return -EBUSY;
 	}
 
 	ctrl_reg = xe_mmio_read32(sc->mmio, SYSCTRL_MB_CTRL);
@@ -156,7 +161,10 @@ static int sysctrl_send_frames(struct xe_sysctrl *sc,
 	for (frame = 0; frame < total_frames; frame++) {
 		frame_size = min_t(size_t, cmd_size - bytes_sent, XE_SYSCTRL_MB_FRAME_SIZE);
 
-		sysctrl_write_frame(sc, mbox_cmd + bytes_sent, frame_size);
+		if (sysctrl_write_frame(sc, mbox_cmd + bytes_sent, frame_size)) {
+			xe_err(xe, "sysctrl: Failed to write frame %u\n", frame);
+			return -EIO;
+		}
 
 		ctrl_reg = SYSCTRL_MB_CTRL_RUN_BUSY |
 			   REG_FIELD_PREP(SYSCTRL_FRAME_CURRENT_MASK, frame) |
@@ -166,13 +174,9 @@ static int sysctrl_send_frames(struct xe_sysctrl *sc,
 
 		xe_mmio_write32(sc->mmio, SYSCTRL_MB_CTRL, ctrl_reg);
 
-		ret = sysctrl_wait_bit_clear(sc, SYSCTRL_MB_CTRL_RUN_BUSY, timeout_ms, &ctrl_reg);
-		if (ret) {
-			sysctrl_mb_ctrl_desc(ctrl_reg, ctrl_desc, sizeof(ctrl_desc));
-			xe_log_err(xe, SYSCTRL, ret, "Frame acknowledgment timeout %#x.%#x %s\n",
-				   XE_SYSCTRL_HDR_GROUP_ID(hdr), XE_SYSCTRL_HDR_COMMAND(hdr),
-				   ctrl_desc);
-			return ret;
+		if (!sysctrl_wait_bit_clear(sc, SYSCTRL_MB_CTRL_RUN_BUSY, timeout_ms)) {
+			xe_err(xe, "sysctrl: Frame %u acknowledgment timeout\n", frame);
+			return -ETIMEDOUT;
 		}
 
 		bytes_sent += frame_size;
@@ -181,30 +185,27 @@ static int sysctrl_send_frames(struct xe_sysctrl *sc,
 	return 0;
 }
 
-static int sysctrl_process_frame(struct xe_sysctrl *sc,
-				 const struct xe_sysctrl_mailbox_msg_hdr *req,
-				 void *out, size_t frame_size, unsigned int timeout_ms,
+static int sysctrl_process_frame(struct xe_sysctrl *sc, void *out,
+				 size_t frame_size, unsigned int timeout_ms,
 				 bool *done)
 {
 	u32 curr_frame, total_frames, ctrl_reg;
 	struct xe_device *xe = sc_to_xe(sc);
-	char ctrl_desc[48];
 	int ret;
 
-	ret = sysctrl_wait_bit_set(sc, SYSCTRL_MB_CTRL_RUN_BUSY_OUT, timeout_ms, &ctrl_reg);
-	if (ret) {
-		sysctrl_mb_ctrl_desc(ctrl_reg, ctrl_desc, sizeof(ctrl_desc));
-		xe_log_err(xe, SYSCTRL, ret, "Response frame timeout %#x.%#x %s\n",
-			   XE_SYSCTRL_HDR_GROUP_ID(req), XE_SYSCTRL_HDR_COMMAND(req),
-			   ctrl_desc);
-		return ret;
+	if (!sysctrl_wait_bit_set(sc, SYSCTRL_MB_CTRL_RUN_BUSY_OUT, timeout_ms)) {
+		xe_err(xe, "sysctrl: Response frame timeout\n");
+		return -ETIMEDOUT;
 	}
 
 	ctrl_reg = xe_mmio_read32(sc->mmio, SYSCTRL_MB_CTRL);
-	total_frames = REG_FIELD_GET(SYSCTRL_FRAME_TOTAL_MASK, ctrl_reg);
-	curr_frame = REG_FIELD_GET(SYSCTRL_FRAME_CURRENT_MASK, ctrl_reg);
+	total_frames = FIELD_GET(SYSCTRL_FRAME_TOTAL_MASK, ctrl_reg);
+	curr_frame = FIELD_GET(SYSCTRL_FRAME_CURRENT_MASK, ctrl_reg);
 
-	sysctrl_read_frame(sc, out, frame_size);
+	ret = sysctrl_read_frame(sc, out, frame_size);
+	if (ret)
+		return ret;
+
 	sysctrl_clear_response(sc);
 
 	if (curr_frame == total_frames)
@@ -221,23 +222,20 @@ static int sysctrl_receive_frames(struct xe_sysctrl *sc,
 	struct xe_sysctrl_mailbox_msg_hdr *hdr;
 	struct xe_device *xe = sc_to_xe(sc);
 	size_t remain = sizeof(*hdr) + data_out_len;
-	u8 *buffer = sc->resp_buf;
+	u8 *buffer __free(kfree) = kzalloc(remain, GFP_KERNEL);
 	size_t frame_size;
 	bool done = false;
 	int ret = 0;
 	u8 *out;
 
-	lockdep_assert_held(&sc->cmd_lock);
-
-	xe_assert(xe, data_out_len <= XE_SYSCTRL_MB_MAX_MESSAGE_SIZE - sizeof(*hdr));
-
-	memset(buffer, 0, remain);
+	if (!buffer)
+		return -ENOMEM;
 
 	out = buffer;
 	while (!done && remain) {
 		frame_size = min_t(size_t, remain, XE_SYSCTRL_MB_FRAME_SIZE);
 
-		ret = sysctrl_process_frame(sc, req, out, frame_size, timeout_ms,
+		ret = sysctrl_process_frame(sc, out, frame_size, timeout_ms,
 					    &done);
 		if (ret)
 			return ret;
@@ -251,16 +249,13 @@ static int sysctrl_receive_frames(struct xe_sysctrl *sc,
 	if (!XE_SYSCTRL_HDR_IS_RESPONSE(hdr) ||
 	    XE_SYSCTRL_HDR_GROUP_ID(hdr) != XE_SYSCTRL_HDR_GROUP_ID(req) ||
 	    XE_SYSCTRL_HDR_COMMAND(hdr) != XE_SYSCTRL_HDR_COMMAND(req)) {
-		xe_log_err(xe, SYSCTRL, -EPROTO,
-			   "Response header mismatch: %#x != %#x\n",
-			   hdr->data, req->data);
+		xe_err(xe, "sysctrl: Response header mismatch\n");
 		return -EPROTO;
 	}
 
 	if (XE_SYSCTRL_HDR_RESULT(hdr) != 0) {
-		xe_log_err(xe, SYSCTRL, -EIO, "Firmware error: %#04x %#x.%#x\n",
-			   XE_SYSCTRL_HDR_RESULT(hdr),
-			   XE_SYSCTRL_HDR_GROUP_ID(req), XE_SYSCTRL_HDR_COMMAND(req));
+		xe_err(xe, "sysctrl: Firmware error: 0x%02lx\n",
+		       XE_SYSCTRL_HDR_RESULT(hdr));
 		return -EIO;
 	}
 
@@ -316,8 +311,8 @@ void xe_sysctrl_create_command(struct xe_sysctrl_mailbox_command *command, u8 gr
 {
 	struct xe_sysctrl_app_msg_hdr header = {0};
 
-	header.data = REG_FIELD_PREP(APP_HDR_GROUP_ID_MASK, group_id) |
-		      REG_FIELD_PREP(APP_HDR_COMMAND_MASK, cmd_id);
+	header.data = FIELD_PREP(APP_HDR_GROUP_ID_MASK, group_id) |
+		      FIELD_PREP(APP_HDR_COMMAND_MASK, cmd_id);
 
 	command->header = header;
 	command->data_in = request;
@@ -353,7 +348,8 @@ int xe_sysctrl_send_command(struct xe_sysctrl *sc,
 {
 	struct xe_device *xe = sc_to_xe(sc);
 	u8 group_id, command_code;
-	size_t cmd_size;
+	u8 *mbox_cmd = NULL;
+	size_t cmd_size = 0;
 	unsigned int timeout_ms;
 	int ret;
 
@@ -372,17 +368,23 @@ int xe_sysctrl_send_command(struct xe_sysctrl *sc,
 
 	might_sleep();
 
+	ret = sysctrl_prepare_command(xe, group_id, command_code,
+				      cmd->data_in, cmd->data_in_len,
+				      &mbox_cmd, &cmd_size);
+	if (ret) {
+		xe_err(xe, "sysctrl: Failed to prepare command: %pe\n", ERR_PTR(ret));
+		return ret;
+	}
+
 	guard(mutex)(&sc->cmd_lock);
 
-	cmd_size = sysctrl_prepare_command(sc, group_id, command_code,
-					   cmd->data_in, cmd->data_in_len);
-
-	ret = sysctrl_send_command(sc, sc->cmd_buf, cmd_size,
+	ret = sysctrl_send_command(sc, mbox_cmd, cmd_size,
 				   cmd->data_out, cmd->data_out_len, rdata_len,
 				   timeout_ms);
 	if (ret)
-		xe_log_err(xe, SYSCTRL, ret, "Mailbox command failed to send %#x.%#x\n",
-			   group_id, command_code);
+		xe_err(xe, "sysctrl: Mailbox command failed: %pe\n", ERR_PTR(ret));
+
+	kfree(mbox_cmd);
 
 	return ret;
 }

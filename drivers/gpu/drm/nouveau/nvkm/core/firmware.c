@@ -169,9 +169,7 @@ nvkm_firmware_mem_page(struct nvkm_memory *memory)
 static enum nvkm_memory_target
 nvkm_firmware_mem_target(struct nvkm_memory *memory)
 {
-	struct nvkm_device *device = nvkm_firmware_mem(memory)->device;
-
-	if (device->func->tegra && !device->cpu_coherent)
+	if (nvkm_firmware_mem(memory)->device->func->tegra)
 		return NVKM_MEM_TARGET_NCOH;
 
 	return NVKM_MEM_TARGET_HOST;

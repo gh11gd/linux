@@ -31,6 +31,7 @@ properties:
 
 required:
   - compatible
+  - port
   - reg
   - reset-gpios
   - vdd-supply

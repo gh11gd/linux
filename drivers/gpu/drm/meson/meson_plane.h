@@ -13,6 +13,6 @@
 
 #include "meson_drv.h"
 
-int meson_plane_create(struct meson_drm *priv, unsigned int index);
+int meson_plane_create(struct meson_drm *priv);
 
 #endif /* __MESON_PLANE_H */

@@ -22,9 +22,6 @@ void drm_gem_fb_destroy(struct drm_framebuffer *fb);
 int drm_gem_fb_create_handle(struct drm_framebuffer *fb, struct drm_file *file,
 			     unsigned int *handle);
 
-int drm_gem_fb_prepare(struct drm_device *dev, struct drm_framebuffer *fb,
-		       struct drm_file *file, const struct drm_format_info *info,
-		       const struct drm_mode_fb_cmd2 *mode_cmd);
 int drm_gem_fb_init_with_funcs(struct drm_device *dev,
 			       struct drm_framebuffer *fb,
 			       struct drm_file *file,

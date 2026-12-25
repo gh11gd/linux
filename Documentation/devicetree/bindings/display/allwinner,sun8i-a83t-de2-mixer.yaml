@@ -46,10 +46,6 @@ properties:
   resets:
     maxItems: 1
 
-  allwinner,planes:
-    $ref: /schemas/types.yaml#/definitions/phandle
-    description: Phandle of Display Engine 3.3 planes node
-
   ports:
     $ref: /schemas/graph.yaml#/properties/ports
 
@@ -78,22 +74,22 @@ allOf:
       properties:
         reg:
           description: |
-            Registers for display blending control (display) and global
-            control (top). Names are from Allwinner BSP kernel.
-          maxItems: 2
+            Registers for controlling individual layers of the display
+            engine (layers), global control (top), and display blending
+            control (display). Names are from Allwinner BSP kernel.
+          maxItems: 3
         reg-names:
           items:
-            - const: display
+            - const: layers
             - const: top
+            - const: display
       required:
         - reg-names
-        - allwinner,planes
 
     else:
       properties:
         reg:
           maxItems: 1
-        allwinner,planes: false
 
 required:
   - compatible

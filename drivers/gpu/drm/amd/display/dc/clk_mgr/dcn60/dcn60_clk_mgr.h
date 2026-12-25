@@ -45,11 +45,19 @@ union dcn60_clk_mgr_block_sequence_params {
 	} indicate_pstate_status_params;
 	struct {
 		/* inputs */
-		/* clk_mgr's own clocks; an earlier step may store the PMFW-granted DPPCLK there. */
+		struct dc_state *context;
 		int *ref_dppclk_khz;
-		struct clk_mgr_dpp_dto_targets targets;
+		bool safe_to_lower;
 	} update_dppclk_dto_params;
-	struct clk_mgr_dtbclk_dto_target update_dtbclk_dto_params;
+	struct {
+		/* inputs */
+		struct dc_state *context;
+		int *ref_dtbclk_khz;
+	} update_dtbclk_dto_params;
+	struct {
+		/* inputs */
+		struct dc_state *context;
+	} update_dentist_params;
 	struct {
 		/* inputs */
 		struct dmcu *dmcu;

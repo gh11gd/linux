@@ -1486,9 +1486,11 @@ static inline u64 ttm_get_node_memory_size(int nid)
 /**
  * ttm_pool_mgr_init - Initialize globals
  *
+ * @num_pages: default number of pages
+ *
  * Initialize the global locks and lists for the MM shrinker.
  */
-int ttm_pool_mgr_init(void)
+int ttm_pool_mgr_init(unsigned long num_pages)
 {
 	unsigned int i;
 

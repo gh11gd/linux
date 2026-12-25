@@ -54,13 +54,17 @@ static inline struct innolux_panel *to_innolux_panel(struct drm_panel *panel)
 static int innolux_panel_unprepare(struct drm_panel *panel)
 {
 	struct innolux_panel *innolux = to_innolux_panel(panel);
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = innolux->link };
+	int err;
 
-	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
-	/* Reset error to continue power-down sequence even if display off failed */
-	dsi_ctx.accum_err = 0;
-	/* Enter sleep mode; error does not prevent power-off */
-	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	err = mipi_dsi_dcs_set_display_off(innolux->link);
+	if (err < 0)
+		dev_err(panel->dev, "failed to set display off: %d\n", err);
+
+	err = mipi_dsi_dcs_enter_sleep_mode(innolux->link);
+	if (err < 0) {
+		dev_err(panel->dev, "failed to enter sleep mode: %d\n", err);
+		return err;
+	}
 
 	if (innolux->desc->sleep_mode_delay)
 		msleep(innolux->desc->sleep_mode_delay);
@@ -70,8 +74,10 @@ static int innolux_panel_unprepare(struct drm_panel *panel)
 	if (innolux->desc->power_down_delay)
 		msleep(innolux->desc->power_down_delay);
 
-	regulator_bulk_disable(innolux->desc->num_supplies,
-			       innolux->supplies);
+	err = regulator_bulk_disable(innolux->desc->num_supplies,
+				     innolux->supplies);
+	if (err < 0)
+		return err;
 
 	return 0;
 }
@@ -79,7 +85,6 @@ static int innolux_panel_unprepare(struct drm_panel *panel)
 static int innolux_panel_prepare(struct drm_panel *panel)
 {
 	struct innolux_panel *innolux = to_innolux_panel(panel);
-	struct mipi_dsi_multi_context dsi_ctx = { .dsi = innolux->link };
 	int err;
 
 	gpiod_set_value_cansleep(innolux->enable_gpio, 0);
@@ -103,17 +108,23 @@ static int innolux_panel_prepare(struct drm_panel *panel)
 			goto poweroff;
 	}
 
-	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
-	/* T6: 120ms - 1000ms*/
-	mipi_dsi_msleep(&dsi_ctx, 120);
-	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-	/* T7: 5ms */
-	mipi_dsi_usleep_range(&dsi_ctx, 5000, 6000);
-
-	if (dsi_ctx.accum_err) {
-		err = dsi_ctx.accum_err;
+	err = mipi_dsi_dcs_exit_sleep_mode(innolux->link);
+	if (err < 0) {
+		dev_err(panel->dev, "failed to exit sleep mode: %d\n", err);
 		goto poweroff;
 	}
+
+	/* T6: 120ms - 1000ms*/
+	msleep(120);
+
+	err = mipi_dsi_dcs_set_display_on(innolux->link);
+	if (err < 0) {
+		dev_err(panel->dev, "failed to set display on: %d\n", err);
+		goto poweroff;
+	}
+
+	/* T7: 5ms */
+	usleep_range(5000, 6000);
 
 	return 0;
 
@@ -404,9 +415,7 @@ static int innolux_panel_add(struct mipi_dsi_device *dsi,
 	if (err)
 		return err;
 
-	err = devm_drm_panel_add(dev, &innolux->base);
-	if (err)
-		return err;
+	drm_panel_add(&innolux->base);
 
 	mipi_dsi_set_drvdata(dsi, innolux);
 	innolux->link = dsi;
@@ -414,9 +423,15 @@ static int innolux_panel_add(struct mipi_dsi_device *dsi,
 	return 0;
 }
 
+static void innolux_panel_del(struct innolux_panel *innolux)
+{
+	drm_panel_remove(&innolux->base);
+}
+
 static int innolux_panel_probe(struct mipi_dsi_device *dsi)
 {
 	const struct panel_desc *desc;
+	struct innolux_panel *innolux;
 	int err;
 
 	desc = of_device_get_match_data(&dsi->dev);
@@ -428,7 +443,27 @@ static int innolux_panel_probe(struct mipi_dsi_device *dsi)
 	if (err < 0)
 		return err;
 
-	return devm_mipi_dsi_attach(&dsi->dev, dsi);
+	err = mipi_dsi_attach(dsi);
+	if (err < 0) {
+		innolux = mipi_dsi_get_drvdata(dsi);
+		innolux_panel_del(innolux);
+		return err;
+	}
+
+	return 0;
+}
+
+static void innolux_panel_remove(struct mipi_dsi_device *dsi)
+{
+	struct innolux_panel *innolux = mipi_dsi_get_drvdata(dsi);
+	int err;
+
+
+	err = mipi_dsi_detach(dsi);
+	if (err < 0)
+		dev_err(&dsi->dev, "failed to detach from DSI host: %d\n", err);
+
+	innolux_panel_del(innolux);
 }
 
 static struct mipi_dsi_driver innolux_panel_driver = {
@@ -437,6 +472,7 @@ static struct mipi_dsi_driver innolux_panel_driver = {
 		.of_match_table = innolux_of_match,
 	},
 	.probe = innolux_panel_probe,
+	.remove = innolux_panel_remove,
 };
 module_mipi_dsi_driver(innolux_panel_driver);
 

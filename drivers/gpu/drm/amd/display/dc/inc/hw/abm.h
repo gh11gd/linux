@@ -27,13 +27,6 @@
 
 #include "dm_services_types.h"
 
-/* ABM engine type a panel is driven by. */
-enum abm_feature_support {
-	ABM_FEATURE_NO_SUPPORT = 0,
-	ABM_LCD_SUPPORT = 1,
-	ABM_CACP_SUPPORT = 2,
-};
-
 struct abm_save_restore;
 
 struct abm {
@@ -73,8 +66,7 @@ struct abm_funcs {
 			unsigned int otg_inst,
 			unsigned int option,
 			unsigned int panel_inst,
-			unsigned int pwrseq_inst,
-			enum abm_feature_support feature_support);
+			unsigned int pwrseq_inst);
 	bool (*set_abm_event)(struct abm *abm, unsigned int full_screen, unsigned int trans_info,
 			unsigned int hdr_mode, unsigned int scaling_enable, unsigned int scaling_strength_map,
 			unsigned int panel_inst);

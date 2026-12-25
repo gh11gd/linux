@@ -35,26 +35,33 @@
 #define TO_DMUB_ABM(abm)\
 	container_of(abm, struct dce_abm, base)
 
-enum abm_feature_support dmub_abm_feature_support(struct abm *abm, unsigned int panel_inst)
+#define ABM_FEATURE_NO_SUPPORT	0
+#define ABM_LCD_SUPPORT			1
+#define ABM_CACP_SUPPORT		2
+
+static unsigned int abm_feature_support(struct abm *abm, unsigned int panel_inst)
 {
+	struct dc_context *dc = abm->ctx;
 	struct dc_link *edp_links[MAX_NUM_EDP];
-	unsigned int edp_num;
-	const struct dc_link *link;
+	unsigned int i, edp_num;
+	unsigned int ret = ABM_FEATURE_NO_SUPPORT;
 
-	dc_get_edp_links(abm->ctx->dc, edp_links, &edp_num);
+	dc_get_edp_links(dc->dc, edp_links, &edp_num);
 
-	if (panel_inst >= edp_num)
-		return ABM_FEATURE_NO_SUPPORT;
+	for (i = 0; i < edp_num; i++) {
+		if (panel_inst == i)
+			break;
+	}
 
-	link = edp_links[panel_inst];
+	if (i < edp_num) {
+		if (edp_links[panel_inst]->panel_config.cacp.cacp_supported)
+			ret = ABM_CACP_SUPPORT;
+		else if ((edp_links[panel_inst]->panel_type == PANEL_TYPE_LCD) ||
+				(edp_links[panel_inst]->panel_type == PANEL_TYPE_MINILED))
+			ret = ABM_LCD_SUPPORT;
+	}
 
-	if (link->panel_config.cacp.cacp_supported)
-		return ABM_CACP_SUPPORT;
-
-	if (link->panel_type == PANEL_TYPE_LCD || link->panel_type == PANEL_TYPE_MINILED)
-		return ABM_LCD_SUPPORT;
-
-	return ABM_FEATURE_NO_SUPPORT;
+	return ret;
 }
 
 static enum dc_panel_type abm_get_paneltype(struct abm *abm, unsigned int panel_inst)
@@ -108,13 +115,12 @@ static unsigned int dmub_abm_get_target_backlight_ex(struct abm *abm)
 static bool dmub_abm_set_level_ex(struct abm *abm, uint32_t level)
 {
 	bool ret = false;
-	enum abm_feature_support feature_support;
-	unsigned int i;
+	unsigned int feature_support, i;
 	uint8_t panel_mask0 = 0;
 	uint8_t panel_mask1 = 0;
 
 	for (i = 0; i < MAX_NUM_EDP; i++) {
-		feature_support = dmub_abm_feature_support(abm, i);
+		feature_support = abm_feature_support(abm, i);
 
 		if (feature_support == ABM_LCD_SUPPORT)
 			panel_mask0 |= (0x01 << i);
@@ -136,9 +142,9 @@ static bool dmub_abm_init_config_ex(struct abm *abm,
 	unsigned int bytes,
 	unsigned int inst)
 {
-	enum abm_feature_support feature_support;
+	unsigned int feature_support;
 
-	feature_support = dmub_abm_feature_support(abm, inst);
+	feature_support = abm_feature_support(abm, inst);
 
 	if (feature_support == ABM_LCD_SUPPORT)
 		dmub_abm_init_config(abm, src, bytes, inst);
@@ -151,9 +157,9 @@ static bool dmub_abm_init_config_ex(struct abm *abm,
 static bool dmub_abm_set_pause_ex(struct abm *abm, bool pause, unsigned int panel_inst, unsigned int stream_inst)
 {
 	bool ret = false;
-	enum abm_feature_support feature_support;
+	unsigned int feature_support;
 
-	feature_support = dmub_abm_feature_support(abm, panel_inst);
+	feature_support = abm_feature_support(abm, panel_inst);
 
 	if (feature_support == ABM_LCD_SUPPORT)
 		ret = dmub_abm_set_pause(abm, pause, panel_inst, stream_inst);
@@ -178,10 +184,10 @@ static bool dmub_abm_save_restore_ex(
 		struct abm_save_restore *pData)
 {
 	bool ret = false;
-	enum abm_feature_support feature_support;
+	unsigned int feature_support;
 	struct dc_context *dc = abm->ctx;
 
-	feature_support = dmub_abm_feature_support(abm, panel_inst);
+	feature_support = abm_feature_support(abm, panel_inst);
 
 	if (feature_support == ABM_LCD_SUPPORT)
 		ret = dmub_abm_save_restore(dc, panel_inst, pData);
@@ -193,10 +199,12 @@ static bool dmub_abm_set_pipe_ex(struct abm *abm,
 		uint32_t otg_inst,
 		uint32_t option,
 		uint32_t panel_inst,
-		uint32_t pwrseq_inst,
-		enum abm_feature_support feature_support)
+		uint32_t pwrseq_inst)
 {
 	bool ret = false;
+	unsigned int feature_support;
+
+	feature_support = abm_feature_support(abm, panel_inst);
 
 	if (feature_support == ABM_LCD_SUPPORT)
 		ret = dmub_abm_set_pipe(abm, otg_inst, option, panel_inst, pwrseq_inst);
@@ -211,9 +219,9 @@ static bool dmub_abm_set_event_ex(struct abm *abm, unsigned int full_screen, uns
 		unsigned int panel_inst)
 {
 	bool ret = false;
-	enum abm_feature_support feature_support;
+	unsigned int feature_support;
 
-	feature_support = dmub_abm_feature_support(abm, panel_inst);
+	feature_support = abm_feature_support(abm, panel_inst);
 
 	if (feature_support == ABM_LCD_SUPPORT)
 		ret = dmub_abm_set_event(abm, scaling_enable, scaling_strength_map, panel_inst);
@@ -231,10 +239,10 @@ static bool dmub_abm_set_backlight_level_pwm_ex(struct abm *abm,
 {
 	(void)controller_id;
 	bool ret = false;
-	enum abm_feature_support feature_support;
+	unsigned int feature_support;
 	enum dc_panel_type panel_type = PANEL_TYPE_NONE;
 
-	feature_support = dmub_abm_feature_support(abm, panel_inst);
+	feature_support = abm_feature_support(abm, panel_inst);
 
 	if (feature_support == ABM_LCD_SUPPORT)
 		ret = dmub_abm_set_backlight_level(abm, backlight_pwm_u16_16, frame_ramp, panel_inst);

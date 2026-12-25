@@ -19,7 +19,6 @@ pub mod rcu;
 mod refcount;
 mod set_once;
 pub mod srcu;
-mod wait;
 
 pub use arc::{Arc, ArcBorrow, UniqueArc};
 pub use completion::Completion;
@@ -42,10 +41,3 @@ pub use locked_by::LockedBy;
 pub use refcount::Refcount;
 pub use set_once::SetOnce;
 pub use srcu::Srcu;
-pub use wait::{
-    new_waitqueue,
-    Interrupted,
-    TimedOut,
-    WaitError,
-    WaitQueue, //
-};

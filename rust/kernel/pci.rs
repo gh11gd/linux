@@ -6,7 +6,6 @@
 
 use crate::{
     bindings,
-    bitfield,
     device,
     device_id::{
         RawDeviceId,
@@ -17,7 +16,6 @@ use crate::{
         from_result,
         to_result, //
     },
-    fmt,
     io::resource,
     prelude::*,
     str::CStr,
@@ -250,34 +248,6 @@ macro_rules! module_pci_driver {
 ($($f:tt)*) => {
     $crate::module_driver!(<T>, $crate::pci::Adapter<T>, { $($f)* });
 };
-}
-
-bitfield! {
-    /// Bus-Device-Function ID of a PCI device.
-    ///
-    /// Uses the same layout as the C `PCI_DEVID` macro.
-    #[doc(alias = "PCI_DEVID")]
-    pub struct Bdf(u16) {
-        /// Bus number.
-        15:8 bus;
-        /// Device number.
-        7:3 device;
-        /// Function number.
-        2:0 function;
-    }
-}
-
-/// Formats the ID as `bus:device.function`, like the corresponding part of C's `pci_name()`.
-impl fmt::Display for Bdf {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{:02x}:{:02x}.{}",
-            self.bus(),
-            self.device(),
-            self.function()
-        )
-    }
 }
 
 /// Abstraction for the PCI device ID structure ([`struct pci_device_id`]).
@@ -716,10 +686,10 @@ impl Device {
 
     /// Returns the PCI bus device/function.
     #[inline]
-    pub fn dev_id(&self) -> Bdf {
+    pub fn dev_id(&self) -> u16 {
         // SAFETY: By its type invariant `self.as_raw` is always a valid pointer to a
         // `struct pci_dev`.
-        Bdf::from_raw(unsafe { bindings::pci_dev_id(self.as_raw()) })
+        unsafe { bindings::pci_dev_id(self.as_raw()) }
     }
 
     /// Returns the PCI subsystem vendor ID.

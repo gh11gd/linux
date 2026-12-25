@@ -11,7 +11,6 @@ amdxdna-y := \
 	aie2_pm.o \
 	aie2_solver.o \
 	aie4_ctx.o \
-	aie4_error.o \
 	aie4_message.o \
 	aie4_pci.o \
 	amdxdna_cbuf.o \

@@ -185,7 +185,6 @@ struct gf100_gr_func {
 	struct {
 		struct gf100_gr_ucode *ucode;
 		void (*reset)(struct gf100_gr *);
-		bool watchdog_timeout_ack;
 	} fecs;
 	struct {
 		struct gf100_gr_ucode *ucode;

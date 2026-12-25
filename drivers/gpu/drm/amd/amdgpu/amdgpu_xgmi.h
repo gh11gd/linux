@@ -79,13 +79,11 @@ struct amdgpu_xgmi {
 	/* from psp */
 	u64 node_id;
 	u64 hive_id;
-	/* Segment size. Fixed per family on a hive. On an SPM VF this is
-	 * the SRAT length of that one VF.
-	 */
+	/* fixed per family */
 	u64 node_segment_size;
-	/* Physical node, 0-3. An SPM VF is node 0. */
+	/* physical node (0-3) */
 	unsigned physical_node_id;
-	/* Number of nodes, 0-4. An SPM VF reports one node. */
+	/* number of nodes (0-4) */
 	unsigned num_physical_nodes;
 	/* gpu list in the same hive */
 	struct list_head head;

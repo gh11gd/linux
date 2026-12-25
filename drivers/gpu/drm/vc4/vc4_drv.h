@@ -99,8 +99,6 @@ struct vc4_dev {
 	struct vc4_hvs *hvs;
 	struct vc4_v3d *v3d;
 
-	/* Protects @hang_state. */
-	spinlock_t hang_state_lock;
 	struct vc4_hang_state *hang_state;
 
 	/* The kernel-space BO cache.  Tracks buffers that have been
@@ -120,7 +118,8 @@ struct vc4_dev {
 		 * buffers.
 		 */
 		struct list_head time_list;
-		struct delayed_work time_work;
+		struct work_struct time_work;
+		struct timer_list time_timer;
 	} bo_cache;
 
 	u32 num_labels;
@@ -182,17 +181,10 @@ struct vc4_dev {
 	wait_queue_head_t job_wait_queue;
 	struct work_struct job_done_work;
 
-	/* Tracks the performance monitor state. The V3D block exposes a single
-	 * set of performance counters, so at most one perfmon can be active at
-	 * any moment.
+	/* Used to track the active perfmon if any. Access to this field is
+	 * protected by job_lock.
 	 */
-	struct {
-		/* Protects @active. */
-		spinlock_t lock;
-
-		/* Perfmon currently programmed in HW (or NULL if none). */
-		struct vc4_perfmon *active;
-	} perfmon_state;
+	struct vc4_perfmon *active_perfmon;
 
 	/* The memory used for storing binner tile alloc, tile state,
 	 * and overflow memory allocations.  This is freed when V3D
@@ -202,9 +194,6 @@ struct vc4_dev {
 
 	/* Size of blocks allocated within bin_bo. */
 	uint32_t bin_alloc_size;
-
-	/* Protects @bin_alloc_used and @bin_alloc_overflow. */
-	spinlock_t bin_alloc_lock;
 
 	/* Bitmask of the bin_alloc_size chunks in bin_bo that are
 	 * used.
@@ -698,8 +687,6 @@ struct vc4_crtc_state {
 struct vc4_exec_info {
 	struct vc4_dev *dev;
 
-	struct kref refcount;
-
 	/* Sequence number for this bin/render job. */
 	uint64_t seqno;
 
@@ -1047,7 +1034,7 @@ extern struct platform_driver vc4_txp_driver;
 /* vc4_irq.c */
 void vc4_irq_enable(struct drm_device *dev);
 void vc4_irq_disable(struct drm_device *dev);
-int vc4_irq_install(struct drm_device *dev);
+int vc4_irq_install(struct drm_device *dev, int irq);
 void vc4_irq_uninstall(struct drm_device *dev);
 void vc4_irq_reset(struct drm_device *dev);
 

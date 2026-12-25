@@ -35,6 +35,7 @@ required:
   - reset-gpios
   - power-supply
   - backlight
+  - port
 
 additionalProperties: false
 

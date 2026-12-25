@@ -854,7 +854,7 @@ static const struct drm_connector_funcs anx78xx_connector_funcs = {
 	.fill_modes = drm_helper_probe_single_connector_modes,
 	.detect = anx78xx_detect,
 	.destroy = drm_connector_cleanup,
-	.atomic_create_state = drm_atomic_helper_connector_create_state,
+	.reset = drm_atomic_helper_connector_reset,
 	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
 };

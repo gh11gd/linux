@@ -729,7 +729,9 @@ static int appletbdrm_setup_mode_config(struct appletbdrm_device *adev)
 		return ret;
 	}
 
-	return drm_mode_config_create_initial_state(drm);
+	drm_mode_config_reset(drm);
+
+	return 0;
 }
 
 static int appletbdrm_probe(struct usb_interface *intf,

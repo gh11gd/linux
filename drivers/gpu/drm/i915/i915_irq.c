@@ -36,7 +36,6 @@
 #include <drm/intel/display_parent_interface.h>
 #include <drm/intel/intel_gmd_interrupt_regs.h>
 
-#include "display/intel_display_device.h"
 #include "display/intel_display_irq.h"
 
 #include "gt/intel_breadcrumbs.h"
@@ -455,8 +454,7 @@ static irqreturn_t gen8_irq_handler(int irq, void *arg)
 	}
 
 	/* Find, queue (onto bottom-halves), then clear each source */
-	if (master_ctl & GEN8_GT_IRQS)
-		gen8_gt_irq_handler(to_gt(dev_priv), master_ctl);
+	gen8_gt_irq_handler(to_gt(dev_priv), master_ctl);
 
 	/* IRQs are synced during runtime_suspend, we don't require a wakeref */
 	if (master_ctl & ~GEN8_GT_IRQS) {
@@ -493,25 +491,14 @@ static inline void gen11_master_intr_enable(void __iomem * const regs)
 	raw_reg_write(regs, GEN11_GFX_MSTR_IRQ, GEN11_MASTER_IRQ);
 }
 
-static u32 gen11_gu_misc_irq_ack(void __iomem * const regs)
-{
-	u32 iir;
-
-	iir = raw_reg_read(regs, GEN11_GU_MISC_IIR);
-	if (likely(iir))
-		raw_reg_write(regs, GEN11_GU_MISC_IIR, iir);
-
-	return iir;
-}
-
 static irqreturn_t gen11_irq_handler(int irq, void *arg)
 {
 	struct drm_i915_private *i915 = arg;
 	struct intel_display *display = i915->display;
 	void __iomem * const regs = intel_uncore_regs(&i915->uncore);
 	struct intel_gt *gt = to_gt(i915);
-	u32 gu_misc_iir = 0;
 	u32 master_ctl;
+	u32 gu_misc_iir;
 
 	if (!intel_irqs_enabled(i915))
 		return IRQ_NONE;
@@ -523,20 +510,17 @@ static irqreturn_t gen11_irq_handler(int irq, void *arg)
 	}
 
 	/* Find, queue (onto bottom-halves), then clear each source */
-	if (master_ctl & GEN11_GT_IRQS)
-		gen11_gt_irq_handler(gt, master_ctl);
+	gen11_gt_irq_handler(gt, master_ctl);
 
 	/* IRQs are synced during runtime_suspend, we don't require a wakeref */
 	if (master_ctl & GEN11_DISPLAY_IRQ)
 		intel_display_irq_handler(display, NULL);
 
-	if (master_ctl & GEN11_GU_MISC_IRQ)
-		gu_misc_iir = gen11_gu_misc_irq_ack(regs);
+	gu_misc_iir = gen11_gu_misc_irq_ack(display, master_ctl);
 
 	gen11_master_intr_enable(regs);
 
-	if (gu_misc_iir & GEN11_GU_MISC_GSE)
-		intel_display_gse_irq_handler(display);
+	gen11_gu_misc_irq_handler(display, gu_misc_iir);
 
 	pmu_irq_stats(i915, IRQ_HANDLED);
 
@@ -572,7 +556,7 @@ static irqreturn_t dg1_irq_handler(int irq, void *arg)
 	struct intel_gt *gt = to_gt(i915);
 	void __iomem * const regs = intel_uncore_regs(gt->uncore);
 	u32 master_tile_ctl, master_ctl;
-	u32 gu_misc_iir = 0;
+	u32 gu_misc_iir;
 
 	if (!intel_irqs_enabled(i915))
 		return IRQ_NONE;
@@ -594,19 +578,16 @@ static irqreturn_t dg1_irq_handler(int irq, void *arg)
 		return IRQ_NONE;
 	}
 
-	if (master_ctl & GEN11_GT_IRQS)
-		gen11_gt_irq_handler(gt, master_ctl);
+	gen11_gt_irq_handler(gt, master_ctl);
 
 	if (master_ctl & GEN11_DISPLAY_IRQ)
 		intel_display_irq_handler(display, NULL);
 
-	if (master_ctl & GEN11_GU_MISC_IRQ)
-		gu_misc_iir = gen11_gu_misc_irq_ack(regs);
+	gu_misc_iir = gen11_gu_misc_irq_ack(display, master_ctl);
 
 	dg1_master_intr_enable(regs);
 
-	if (gu_misc_iir & GEN11_GU_MISC_GSE)
-		intel_display_gse_irq_handler(display);
+	gen11_gu_misc_irq_handler(display, gu_misc_iir);
 
 	pmu_irq_stats(i915, IRQ_HANDLED);
 
@@ -727,29 +708,17 @@ static void gen8_irq_postinstall(struct drm_i915_private *dev_priv)
 	gen8_master_intr_enable(intel_uncore_regs(&dev_priv->uncore));
 }
 
-static void gen11_gu_misc_irq_postinstall(struct drm_i915_private *dev_priv)
-{
-	struct intel_display *display = dev_priv->display;
-	struct intel_uncore *uncore = &dev_priv->uncore;
-	u32 gu_misc_masked = 0;
-
-	if (intel_display_device_present(display))
-		gu_misc_masked |= GEN11_GU_MISC_GSE;
-
-	gen2_irq_init(uncore, GEN11_GU_MISC_IRQ_REGS, ~gu_misc_masked, gu_misc_masked);
-}
-
 static void gen11_irq_postinstall(struct drm_i915_private *dev_priv)
 {
 	struct intel_display *display = dev_priv->display;
 	struct intel_gt *gt = to_gt(dev_priv);
 	struct intel_uncore *uncore = gt->uncore;
+	u32 gu_misc_masked = GEN11_GU_MISC_GSE;
 
 	gen11_gt_irq_postinstall(gt);
-
-	gen11_gu_misc_irq_postinstall(dev_priv);
-
 	intel_display_irq_postinstall(display);
+
+	gen2_irq_init(uncore, GEN11_GU_MISC_IRQ_REGS, ~gu_misc_masked, gu_misc_masked);
 
 	gen11_master_intr_enable(intel_uncore_regs(uncore));
 	intel_uncore_posting_read(&dev_priv->uncore, GEN11_GFX_MSTR_IRQ);
@@ -759,13 +728,14 @@ static void dg1_irq_postinstall(struct drm_i915_private *dev_priv)
 {
 	struct intel_display *display = dev_priv->display;
 	struct intel_uncore *uncore = &dev_priv->uncore;
+	u32 gu_misc_masked = GEN11_GU_MISC_GSE;
 	struct intel_gt *gt;
 	unsigned int i;
 
 	for_each_gt(gt, dev_priv, i)
 		gen11_gt_irq_postinstall(gt);
 
-	gen11_gu_misc_irq_postinstall(dev_priv);
+	gen2_irq_init(uncore, GEN11_GU_MISC_IRQ_REGS, ~gu_misc_masked, gu_misc_masked);
 
 	intel_display_irq_postinstall(display);
 

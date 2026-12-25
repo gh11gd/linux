@@ -125,9 +125,7 @@ examples:
 
             operating-points-v2 = <&mdp_opp_table>;
 
-            power-domains = <&mdss_gdsc>,
-                            <&mdss_int2_gdsc>;
-            power-domain-names = "core", "int2";
+            power-domains = <&rpmhpd RPMHPD_MMCX>;
 
             ports {
                 #address-cells = <1>;

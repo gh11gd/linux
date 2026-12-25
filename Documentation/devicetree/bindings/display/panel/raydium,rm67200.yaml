@@ -40,6 +40,7 @@ properties:
 
 required:
   - compatible
+  - port
   - reg
 
 additionalProperties: false
