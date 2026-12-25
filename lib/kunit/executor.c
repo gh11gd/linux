@@ -189,11 +189,8 @@ kunit_filter_suites(const struct kunit_suite_set *suite_set,
 
 	const size_t max = suite_set->end - suite_set->start;
 
-	*err = 0;
-
 	copy = kzalloc_objs(*copy, max);
 	if (!copy) { /* won't be able to run anything, return an empty set */
-		*err = -ENOMEM;
 		return filtered;
 	}
 	copy_start = copy;
@@ -385,12 +382,7 @@ void kunit_run_all_tests(void)
 		__kunit_suites_start, __kunit_suites_end,
 	};
 	size_t init_num_suites = init_suite_set.end - init_suite_set.start;
-	int err = 0;
-
-	if (!kunit_enabled()) {
-		pr_info("kunit: disabled\n");
-		goto out;
-	}
+	int err;
 
 	if (init_num_suites > 0) {
 		suite_set = kunit_merge_suite_sets(init_suite_set, normal_suite_set);
@@ -398,6 +390,11 @@ void kunit_run_all_tests(void)
 			goto out;
 	} else
 		suite_set = normal_suite_set;
+
+	if (!kunit_enabled()) {
+		pr_info("kunit: disabled\n");
+		goto free_out;
+	}
 
 	if (filter_glob_param || filter_param) {
 		filtered_suite_set = kunit_filter_suites(&suite_set, filter_glob_param,
