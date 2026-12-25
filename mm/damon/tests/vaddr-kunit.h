@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * DAMON Virtual Address Space Operation Set Unit Tests
+ * Data Access Monitor Unit Tests
  */
 
 #ifdef CONFIG_DAMON_VADDR_KUNIT_TEST

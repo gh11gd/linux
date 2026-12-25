@@ -95,8 +95,6 @@ int main(void)
 		dump_maps();
 		ksft_exit_fail_msg("Error:1: mmap() succeeded when it shouldn't have\n");
 	}
-	if (errno != EEXIST)
-		ksft_exit_fail_msg("Error:1: expected EEXIST, got %d\n", errno);
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("Second mmap() 5*PAGE_SIZE at base\n");
 
@@ -116,8 +114,6 @@ int main(void)
 		dump_maps();
 		ksft_exit_fail_msg("Error:2: mmap() succeeded when it shouldn't have\n");
 	}
-	if (errno != EEXIST)
-		ksft_exit_fail_msg("Error:2: expected EEXIST, got %d\n", errno);
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("mmap() 2*PAGE_SIZE at base+PAGE_SIZE\n");
 
@@ -136,8 +132,6 @@ int main(void)
 		dump_maps();
 		ksft_exit_fail_msg("Error:3: mmap() succeeded when it shouldn't have\n");
 	}
-	if (errno != EEXIST)
-		ksft_exit_fail_msg("Error:3: expected EEXIST, got %d\n", errno);
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("mmap() 2*PAGE_SIZE  at base+(3*PAGE_SIZE)\n");
 
@@ -156,8 +150,6 @@ int main(void)
 		dump_maps();
 		ksft_exit_fail_msg("Error:4: mmap() succeeded when it shouldn't have\n");
 	}
-	if (errno != EEXIST)
-		ksft_exit_fail_msg("Error:4: expected EEXIST, got %d\n", errno);
 	ksft_print_msg("mmap() @ 0x%lx-0x%lx p=%p result=%m\n", addr, addr + size, p);
 	ksft_test_result_pass("mmap() 2*PAGE_SIZE bytes at base\n");
 

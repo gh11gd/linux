@@ -31,22 +31,24 @@ static int xsd_kva_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
-static int xsd_kva_mmap_prepare(struct vm_area_desc *desc)
+static int xsd_kva_mmap(struct file *file, struct vm_area_struct *vma)
 {
-	size_t size = vma_desc_size(desc);
+	size_t size = vma->vm_end - vma->vm_start;
 
-	if ((size > PAGE_SIZE) || (desc->pgoff != 0))
+	if ((size > PAGE_SIZE) || (vma->vm_pgoff != 0))
 		return -EINVAL;
 
-	mmap_action_remap_full(desc, virt_to_pfn(xen_store_interface));
-	desc->action.error_override = -EAGAIN;
+	if (remap_pfn_range(vma, vma->vm_start,
+			    virt_to_pfn(xen_store_interface),
+			    size, vma->vm_page_prot))
+		return -EAGAIN;
 
 	return 0;
 }
 
 const struct file_operations xsd_kva_file_ops = {
 	.open = xsd_kva_open,
-	.mmap_prepare = xsd_kva_mmap_prepare,
+	.mmap = xsd_kva_mmap,
 	.read = xsd_read,
 	.release = xsd_release,
 };

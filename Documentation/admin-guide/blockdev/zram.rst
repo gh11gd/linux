@@ -181,9 +181,7 @@ Set memory limit: Optional
 
 Set memory limit by writing the value to sysfs node 'mem_limit'.
 The value can be either in bytes or you can use mem suffixes.
-In addition, you could change the value in runtime.  The limit is
-checked before zsmalloc allocation, so memory usage may slightly
-exceed it (by up to one zspage per concurrent writer).
+In addition, you could change the value in runtime.
 Examples::
 
 	# limit /dev/zram0 with 50MB memory

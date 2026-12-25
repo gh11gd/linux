@@ -343,11 +343,6 @@ static inline void *pending_free_clear(void *ptr)
 
 static int __execmem_cache_free(struct ma_state *mas, void *ptr, gfp_t gfp_mask)
 {
-	/*
-	 * Use a separate maple state because mas_preallocate() may modify it
-	 * and the callers need mas intact if freeing fails.
-	 */
-	MA_STATE(mas_busy, mas->tree, mas->index, mas->last);
 	size_t size = mas_range_len(mas);
 	int err;
 
@@ -358,21 +353,12 @@ static int __execmem_cache_free(struct ma_state *mas, void *ptr, gfp_t gfp_mask)
 	execmem_fill_trapping_insns(ptr, size);
 	execmem_restore_rox(ptr, size);
 
-	err = mas_preallocate(&mas_busy, NULL, gfp_mask);
+	err = execmem_cache_add_locked(ptr, size, gfp_mask);
 	if (err)
 		return err;
 
-	err = execmem_cache_add_locked(ptr, size, gfp_mask);
-	if (err)
-		goto err_destroy_mas_busy;
-
-	mas_store_prealloc(&mas_busy, NULL);
-	mas_pause(mas);
+	mas_store_gfp(mas, NULL, gfp_mask);
 	return 0;
-
-err_destroy_mas_busy:
-	mas_destroy(&mas_busy);
-	return err;
 }
 
 static void execmem_cache_free_slow(struct work_struct *work);

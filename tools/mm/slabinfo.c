@@ -973,6 +973,7 @@ static void totals(void)
 	/* Per object object sizes */
 	avg_objsize = total_used / total_objects;
 	avg_objwaste = total_objwaste / total_objects;
+	avg_partobj = total_partobj * 100 / total_objects;
 	avg_memobj = total_objsize / total_objects;
 
 	printf("Slabcache Totals\n");
@@ -1074,22 +1075,22 @@ static void sort_slabs(void)
 				if (slab_size(s1) == slab_size(s2))
 					result = strcasecmp(s1->name, s2->name);
 				else
-					result = slab_size(s1) < slab_size(s2) ? 1 : -1;
+					result = slab_size(s1) < slab_size(s2);
 			} else if (sort_active) {
 				if (slab_activity(s1) == slab_activity(s2))
 					result = strcasecmp(s1->name, s2->name);
 				else
-					result = slab_activity(s1) < slab_activity(s2) ? 1 : -1;
+					result = slab_activity(s1) < slab_activity(s2);
 			} else if (sort_loss) {
 				if (slab_waste(s1) == slab_waste(s2))
 					result = strcasecmp(s1->name, s2->name);
 				else
-					result = slab_waste(s1) < slab_waste(s2) ? 1 : -1;
+					result = slab_waste(s1) < slab_waste(s2);
 			} else if (sort_partial) {
 				if (s1->partial == s2->partial)
 					result = strcasecmp(s1->name, s2->name);
 				else
-					result = s1->partial < s2->partial ? 1 : -1;
+					result = s1->partial < s2->partial;
 			} else
 				result = strcasecmp(s1->name, s2->name);
 

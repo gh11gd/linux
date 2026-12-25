@@ -167,14 +167,11 @@ static inline bool is_mergeable_vm_userfaultfd_ctx(struct vm_area_struct *vma,
 
 /*
  * Never enable huge pmd sharing on userfaultfd registered VMAs, because
- * userfaultfd state can be tracked per VMA or per page table entry. Similarly,
- * handle poison markers that stick around even after userfaultfd was
- * unregistered.
+ * userfaultfd state can be tracked per VMA or per page table entry.
  */
 static inline bool uffd_disable_huge_pmd_share(struct vm_area_struct *vma)
 {
-	return vma->vm_userfaultfd_ctx.ctx ||
-	       vma_test_atomic_flag(vma, VMA_MAYBE_UFFD_POISON_BIT);
+	return vma->vm_userfaultfd_ctx.ctx;
 }
 
 /*
@@ -187,29 +184,29 @@ static inline bool uffd_disable_huge_pmd_share(struct vm_area_struct *vma)
  * and pollute the tracked working set, so each page must be populated by its
  * own fault.
  */
-static __always_inline bool uffd_disable_fault_around(struct vm_area_struct *vma)
+static inline bool uffd_disable_fault_around(struct vm_area_struct *vma)
 {
 	return vma_test_any_mask(vma,
 		mk_vma_flags_from_masks(VMA_UFFD_WP, VMA_UFFD_RWP,
 					VMA_UFFD_MINOR));
 }
 
-static __always_inline bool userfaultfd_missing(struct vm_area_struct *vma)
+static inline bool userfaultfd_missing(struct vm_area_struct *vma)
 {
 	return vma_test_any_mask(vma, VMA_UFFD_MISSING);
 }
 
-static __always_inline bool userfaultfd_wp(struct vm_area_struct *vma)
+static inline bool userfaultfd_wp(struct vm_area_struct *vma)
 {
-	return vma_test_single_mask(vma, VMA_UFFD_WP);
+	return vma_test_any_mask(vma, VMA_UFFD_WP);
 }
 
-static __always_inline bool userfaultfd_minor(struct vm_area_struct *vma)
+static inline bool userfaultfd_minor(struct vm_area_struct *vma)
 {
 	return vma_test_any_mask(vma, VMA_UFFD_MINOR);
 }
 
-static __always_inline bool userfaultfd_rwp(struct vm_area_struct *vma)
+static inline bool userfaultfd_rwp(struct vm_area_struct *vma)
 {
 	/*
 	 * Callers gate PAGE_NONE usage on this; PAGE_NONE is a BUILD_BUG()
@@ -249,19 +246,7 @@ static inline bool userfaultfd_huge_pmd_rwp(struct vm_area_struct *vma,
 	return userfaultfd_rwp(vma) && pmd_uffd(pmd);
 }
 
-static inline bool userfaultfd_pte_protected(struct vm_area_struct *vma,
-					     pte_t pte)
-{
-	return userfaultfd_protected(vma) && pte_uffd(pte);
-}
-
-static inline bool userfaultfd_huge_pmd_protected(struct vm_area_struct *vma,
-						  pmd_t pmd)
-{
-	return userfaultfd_protected(vma) && pmd_uffd(pmd);
-}
-
-static __always_inline bool userfaultfd_armed(struct vm_area_struct *vma)
+static inline bool userfaultfd_armed(struct vm_area_struct *vma)
 {
 	return vma_test_any_mask(vma, __VMA_UFFD_FLAGS);
 }
@@ -356,22 +341,22 @@ static inline bool is_mergeable_vm_userfaultfd_ctx(struct vm_area_struct *vma,
 	return true;
 }
 
-static __always_inline bool userfaultfd_missing(struct vm_area_struct *vma)
+static inline bool userfaultfd_missing(struct vm_area_struct *vma)
 {
 	return false;
 }
 
-static __always_inline bool userfaultfd_wp(struct vm_area_struct *vma)
+static inline bool userfaultfd_wp(struct vm_area_struct *vma)
 {
 	return false;
 }
 
-static __always_inline bool userfaultfd_minor(struct vm_area_struct *vma)
+static inline bool userfaultfd_minor(struct vm_area_struct *vma)
 {
 	return false;
 }
 
-static __always_inline bool userfaultfd_rwp(struct vm_area_struct *vma)
+static inline bool userfaultfd_rwp(struct vm_area_struct *vma)
 {
 	return false;
 }
@@ -405,19 +390,7 @@ static inline bool userfaultfd_huge_pmd_rwp(struct vm_area_struct *vma,
 	return false;
 }
 
-static inline bool userfaultfd_pte_protected(struct vm_area_struct *vma,
-					     pte_t pte)
-{
-	return false;
-}
-
-static inline bool userfaultfd_huge_pmd_protected(struct vm_area_struct *vma,
-						  pmd_t pmd)
-{
-	return false;
-}
-
-static __always_inline bool userfaultfd_armed(struct vm_area_struct *vma)
+static inline bool userfaultfd_armed(struct vm_area_struct *vma)
 {
 	return false;
 }
@@ -475,7 +448,7 @@ static inline void userfaultfd_unmap_abort(struct list_head *uf)
 {
 }
 
-static __always_inline bool uffd_disable_fault_around(struct vm_area_struct *vma)
+static inline bool uffd_disable_fault_around(struct vm_area_struct *vma)
 {
 	return false;
 }

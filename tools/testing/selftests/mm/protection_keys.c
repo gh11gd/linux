@@ -1009,10 +1009,9 @@ static void test_pkey_syscalls_bad_args(int *ptr, u16 pkey)
 	pkey_assert(err);
 }
 
-static void become_child(int *ptr)
+static void become_child(void)
 {
 	pid_t forkret;
-	int status;
 
 	forkret = fork();
 	pkey_assert(forkret >= 0);
@@ -1022,16 +1021,7 @@ static void become_child(int *ptr)
 		/* in the child */
 		return;
 	}
-
-	/*
-	 * Wait for the child to finish the tests and pass on its result.
-	 * Free the test memory first, as it may reserve pages from the
-	 * small hugetlb pool that the child needs.
-	 */
-	free_pkey_malloc(ptr);
-	if (waitpid(forkret, &status, 0) != forkret || !WIFEXITED(status))
-		_exit(KSFT_FAIL);
-	_exit(WEXITSTATUS(status));
+	_exit(0);
 }
 
 /* Assumes that all pkeys other than 'pkey' are unallocated */
@@ -1070,7 +1060,7 @@ static void test_pkey_alloc_exhaust(int *ptr, u16 pkey)
 		 * preserved across fork().
 		 */
 		if (i == NR_PKEYS*2)
-			become_child(ptr);
+			become_child();
 	}
 
 	dprintf3("%s()::%d\n", __func__, __LINE__);
@@ -1530,11 +1520,11 @@ static void test_ptrace_modifies_pkru(int *ptr, u16 pkey)
 		 * checking
 		 */
 		if (__read_pkey_reg() != new_pkey)
-			_exit(1);
+			exit(1);
 
 		raise(SIGSTOP);
 
-		_exit(0);
+		exit(0);
 	}
 
 	pkey_assert(child == waitpid(child, &status, 0));

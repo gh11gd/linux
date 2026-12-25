@@ -15,21 +15,22 @@ static int pagemap_fd;
 static int nr_pagesizes = 1;
 static unsigned long pagesize;
 static int nr_thpsizes;
-static unsigned long thpsizes[20];
+static size_t thpsizes[20];
 static int nr_hugetlbsizes;
 static unsigned long hugetlbsizes[10];
-static uint64_t uffd_features;
 
 static void check_uffd_wp_feature_supported(void)
 {
-	if (uffd_get_features(&uffd_features))
+	uint64_t features = 0;
+
+	if (uffd_get_features(&features))
 		ksft_exit_skip("failed to get available features (%d)\n", errno);
 
-	if (!(uffd_features & UFFD_FEATURE_PAGEFAULT_FLAG_WP))
+	if (!(features & UFFD_FEATURE_PAGEFAULT_FLAG_WP))
 		ksft_exit_skip("uffd-wp feature not supported\n");
 }
 
-static int detect_thp_sizes(unsigned long sizes[], int max)
+static int detect_thp_sizes(size_t sizes[], int max)
 {
 	int count = 0;
 	unsigned long orders;
@@ -37,7 +38,7 @@ static int detect_thp_sizes(unsigned long sizes[], int max)
 	int i;
 
 	/* thp not supported at all. */
-	if (!pmd_psize())
+	if (!read_pmd_pagesize())
 		return 0;
 
 	orders = thp_supported_orders();
@@ -178,12 +179,6 @@ static void test_one_folio(uffd_global_test_opts_t *gopts, size_t size, bool pri
 				private ? "true" : "false",
 				swapout ? "true" : "false",
 				hugetlb ? "true" : "false");
-
-	if ((!private || hugetlb) &&
-	    !(uffd_features & UFFD_FEATURE_WP_HUGETLBFS_SHMEM)) {
-		ksft_test_result_skip("uffd-wp on shmem and hugetlbfs is not supported\n");
-		return;
-	}
 
 	/* Allocate a folio of required size and type. */
 	mem = alloc_one_folio(size, private, hugetlb);

@@ -877,9 +877,9 @@ static const struct vm_operations_struct mshv_vtl_vm_ops = {
 	.fault = mshv_vtl_fault,
 };
 
-static int mshv_vtl_mmap_prepare(struct vm_area_desc *desc)
+static int mshv_vtl_mmap(struct file *filp, struct vm_area_struct *vma)
 {
-	desc->vm_ops = &mshv_vtl_vm_ops;
+	vma->vm_ops = &mshv_vtl_vm_ops;
 
 	return 0;
 }
@@ -897,7 +897,7 @@ static const struct file_operations mshv_vtl_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = mshv_vtl_ioctl,
 	.release = mshv_vtl_release,
-	.mmap_prepare = mshv_vtl_mmap_prepare,
+	.mmap = mshv_vtl_mmap,
 };
 
 static void mshv_vtl_synic_mask_vmbus_sint(void *info)
@@ -1328,10 +1328,10 @@ static const struct vm_operations_struct mshv_vtl_low_vm_ops = {
 	.huge_fault = mshv_vtl_low_huge_fault,
 };
 
-static int mshv_vtl_low_mmap_prepare(struct vm_area_desc *desc)
+static int mshv_vtl_low_mmap(struct file *filp, struct vm_area_struct *vma)
 {
-	desc->vm_ops = &mshv_vtl_low_vm_ops;
-	vma_desc_set_flags(desc, VMA_HUGEPAGE_BIT, VMA_MIXEDMAP_BIT);
+	vma->vm_ops = &mshv_vtl_low_vm_ops;
+	vm_flags_set(vma, VM_HUGEPAGE | VM_MIXEDMAP);
 
 	return 0;
 }
@@ -1339,7 +1339,7 @@ static int mshv_vtl_low_mmap_prepare(struct vm_area_desc *desc)
 static const struct file_operations mshv_vtl_low_file_ops = {
 	.owner		= THIS_MODULE,
 	.open		= mshv_vtl_low_open,
-	.mmap_prepare	= mshv_vtl_low_mmap_prepare,
+	.mmap		= mshv_vtl_low_mmap,
 };
 
 static struct miscdevice mshv_vtl_low = {

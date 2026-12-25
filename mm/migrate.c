@@ -305,20 +305,12 @@ static bool try_to_map_unused_to_zeropage(struct page_vma_mapped_walk *pvmw,
 	if (PageCompound(page) || PageHWPoison(page))
 		return false;
 
-	/*
-	 * When a split is triggered by KSM, let KSM take care of scanning for
-	 * and deduplicating the shared zeropage. Reclaim in the ksmd context
-	 * should still be able to reclaim zero-filled pages.
-	 */
-	if (unlikely(!current->reclaim_state && current_is_ksmd()))
-		return false;
-
 	VM_BUG_ON_PAGE(!PageAnon(page), page);
 	VM_BUG_ON_PAGE(!PageLocked(page), page);
 	VM_BUG_ON_PAGE(pte_present(old_pte), page);
 	VM_WARN_ON_ONCE_FOLIO(folio_is_device_private(folio), folio);
 
-	if (folio_test_mlocked(folio) || vma_test(pvmw->vma, VMA_LOCKED_BIT) ||
+	if (folio_test_mlocked(folio) || (pvmw->vma->vm_flags & VM_LOCKED) ||
 	    mm_forbids_zeropage(pvmw->vma->vm_mm))
 		return false;
 
@@ -361,7 +353,6 @@ static bool remove_migration_pte(struct folio *folio,
 {
 	struct rmap_walk_arg *rmap_walk_arg = arg;
 	DEFINE_FOLIO_VMA_WALK(pvmw, rmap_walk_arg->folio, vma, addr, PVMW_SYNC | PVMW_MIGRATION);
-	unsigned long ptes = 0;
 
 	while (page_vma_mapped_walk(&pvmw)) {
 		rmap_t rmap_flags = RMAP_NONE;
@@ -417,13 +408,10 @@ static bool remove_migration_pte(struct folio *folio,
 		else
 			pte = pte_clear_soft_dirty(pte);
 
-		if (softleaf_is_migration_write(entry)) {
-			/* Setting the uffd bit must make the entry read-only. */
-			VM_WARN_ON_ONCE(pte_swp_uffd(old_pte));
+		if (softleaf_is_migration_write(entry))
 			pte = pte_mkwrite(pte, vma);
-		} else if (pte_swp_uffd(old_pte)) {
+		else if (pte_swp_uffd(old_pte))
 			pte = pte_mkuffd(pte);
-		}
 
 		/* See do_swap_page(): restore PAGE_NONE for RWP */
 		if (pte_swp_uffd(old_pte) && userfaultfd_rwp(vma))
@@ -469,16 +457,9 @@ static bool remove_migration_pte(struct folio *folio,
 			else
 				folio_add_file_rmap_pte(folio, new, vma);
 			set_pte_at(vma->vm_mm, pvmw.address, pvmw.pte, pte);
-
-			ptes++;
 		}
-		if (READ_ONCE(vma->vm_flags) & VM_LOCKED) {
-			if (folio_test_large(folio) &&
-			    ptes == folio_nr_pages(folio) &&
-			    !(pvmw.flags & PVMW_PGTABLE_CROSSED))
-				mlock_vma_folio(folio, vma);
+		if (READ_ONCE(vma->vm_flags) & VM_LOCKED)
 			mlock_drain_local();
-		}
 
 		trace_remove_migration_pte(pvmw.address, pte_val(pte),
 					   compound_order(new));
@@ -682,9 +663,6 @@ static int __folio_migrate_mapping(struct address_space *mapping,
 		folio_clear_dirty(folio);
 		folio_set_dirty(newfolio);
 	}
-	/* WB_DONTCACHE_DIRTY counts pages that are both dirty and dropbehind */
-	if (folio_test_dropbehind(folio))
-		folio_set_dropbehind(newfolio);
 
 	if (folio_test_swapcache(folio))
 		__swap_cache_replace_folio(ci, folio, newfolio);
@@ -723,20 +701,8 @@ static int __folio_migrate_mapping(struct address_space *mapping,
 		old_lruvec = mem_cgroup_lruvec(memcg, oldzone->zone_pgdat);
 		new_lruvec = mem_cgroup_lruvec(memcg, newzone->zone_pgdat);
 
-		/*
-		 * Swapcache folios carry NR_FILE_PAGES on the node plane
-		 * only (their memcg footprint is NR_SWAPCACHE, see
-		 * swap_state.c), so move only the node plane for them.
-		 */
-		if (folio_test_swapcache(folio)) {
-			mod_node_page_state(oldzone->zone_pgdat, NR_FILE_PAGES,
-					    -nr);
-			mod_node_page_state(newzone->zone_pgdat, NR_FILE_PAGES,
-					    nr);
-		} else {
-			mod_lruvec_state(old_lruvec, NR_FILE_PAGES, -nr);
-			mod_lruvec_state(new_lruvec, NR_FILE_PAGES, nr);
-		}
+		mod_lruvec_state(old_lruvec, NR_FILE_PAGES, -nr);
+		mod_lruvec_state(new_lruvec, NR_FILE_PAGES, nr);
 		if (folio_test_swapbacked(folio) && !folio_test_swapcache(folio)) {
 			mod_lruvec_state(old_lruvec, NR_SHMEM, -nr);
 			mod_lruvec_state(new_lruvec, NR_SHMEM, nr);
@@ -831,6 +797,9 @@ void folio_migrate_flags(struct folio *newfolio, struct folio *folio)
 {
 	int cpupid;
 
+	/* Copy the reference state, including PG_referenced */
+	folio_migrate_lru_refs(newfolio, folio);
+
 	if (folio_test_uptodate(folio))
 		folio_mark_uptodate(newfolio);
 	if (folio_test_clear_active(folio)) {
@@ -838,11 +807,8 @@ void folio_migrate_flags(struct folio *newfolio, struct folio *folio)
 		folio_set_active(newfolio);
 	} else if (folio_test_clear_unevictable(folio))
 		folio_set_unevictable(newfolio);
-	/*
-	 * Copy the reference state, including PG_referenced and PG_workingset,
-	 * after folio_mark_uptodate() to reduce false stall workingset reading.
-	 */
-	folio_migrate_lru_refs(newfolio, folio);
+	if (folio_test_workingset(folio))
+		folio_set_workingset(newfolio);
 	if (folio_test_checked(folio))
 		folio_set_checked(newfolio);
 	/*
@@ -904,7 +870,7 @@ void folio_migrate_flags(struct folio *newfolio, struct folio *folio)
 
 	/*
 	 * PG_readahead shares the same bit with PG_reclaim.  The above
-	 * folio_end_writeback() may clear PG_readahead mistakenly, so set the
+	 * end_page_writeback() may clear PG_readahead mistakenly, so set the
 	 * bit after that.
 	 */
 	if (folio_test_readahead(folio))
@@ -925,7 +891,7 @@ static int __migrate_folio(struct address_space *mapping, struct folio *dst,
 			   struct folio *src, void *src_private,
 			   enum migrate_mode mode)
 {
-	int rc, expected_count = folio_expected_unmapped_ref_count(src) + 1;
+	int rc, expected_count = folio_expected_ref_count(src) + 1;
 
 	/* Check whether src does not have extra refs before we do more work */
 	if (folio_ref_count(src) != expected_count)
@@ -1263,37 +1229,6 @@ static void migrate_folio_done(struct folio *src,
 		folio_put(src);
 }
 
-static bool migrate_try_lock_folio(struct folio *folio, enum migrate_mode mode)
-{
-	if (folio_trylock(folio))
-		return true;
-	if (mode == MIGRATE_ASYNC)
-		return false;
-
-	/*
-	 * It's not safe for direct compaction to call lock_page. For example,
-	 * during page readahead pages are added locked to the LRU. Later, when
-	 * the IO completes the pages are marked uptodate and unlocked. However,
-	 * the queueing could be merging multiple pages for one bio (e.g.
-	 * mpage_readahead). If an allocation happens for the second or third
-	 * page, the process can end up locking the same page twice and
-	 * deadlocking. Rather than trying to be clever about what pages can be
-	 * locked, avoid the use of lock_page for direct compaction altogether.
-	 */
-	if (current->flags & PF_MEMALLOC)
-		return false;
-
-	/*
-	 * In "light" mode, we can wait for transient locks (eg inserting a page
-	 * into the page table), but it's not worth waiting for I/O.
-	 */
-	if (mode == MIGRATE_SYNC_LIGHT && !folio_test_uptodate(folio))
-		return false;
-
-	folio_lock(folio);
-	return true;
-}
-
 /* Obtain the lock on page, remove all ptes. */
 static int migrate_folio_unmap(struct folio *src, struct folio *dst,
 		enum migrate_mode mode, struct list_head *ret)
@@ -1304,8 +1239,36 @@ static int migrate_folio_unmap(struct folio *src, struct folio *dst,
 	bool locked = false;
 	bool dst_locked = false;
 
-	if (!migrate_try_lock_folio(src, mode))
-		goto out;
+	if (!folio_trylock(src)) {
+		if (mode == MIGRATE_ASYNC)
+			goto out;
+
+		/*
+		 * It's not safe for direct compaction to call lock_page.
+		 * For example, during page readahead pages are added locked
+		 * to the LRU. Later, when the IO completes the pages are
+		 * marked uptodate and unlocked. However, the queueing
+		 * could be merging multiple pages for one bio (e.g.
+		 * mpage_readahead). If an allocation happens for the
+		 * second or third page, the process can end up locking
+		 * the same page twice and deadlocking. Rather than
+		 * trying to be clever about what pages can be locked,
+		 * avoid the use of lock_page for direct compaction
+		 * altogether.
+		 */
+		if (current->flags & PF_MEMALLOC)
+			goto out;
+
+		/*
+		 * In "light" mode, we can wait for transient locks (eg
+		 * inserting a page into the page table), but it's not
+		 * worth waiting for I/O.
+		 */
+		if (mode == MIGRATE_SYNC_LIGHT && !folio_test_uptodate(src))
+			goto out;
+
+		folio_lock(src);
+	}
 	locked = true;
 	if (folio_test_mlocked(src))
 		old_folio_state |= FOLIO_WAS_MLOCKED;
@@ -1641,8 +1604,12 @@ static inline int try_split_folio(struct folio *folio, struct list_head *split_f
 {
 	int rc;
 
-	if (!migrate_try_lock_folio(folio, mode))
-		return -EAGAIN;
+	if (mode == MIGRATE_ASYNC) {
+		if (!folio_trylock(folio))
+			return -EAGAIN;
+	} else {
+		folio_lock(folio);
+	}
 	rc = split_folio_to_list(folio, split_folios);
 	folio_unlock(folio);
 	if (!rc)
@@ -2373,9 +2340,8 @@ static int do_move_pages_to_node(struct list_head *pagelist, int node)
 	return err;
 }
 
-static int __add_folio_for_migration(struct folio *folio,
-		struct folio_walk *fw, int node, struct list_head *pagelist,
-		bool migrate_all)
+static int __add_folio_for_migration(struct folio *folio, int node,
+		struct list_head *pagelist, bool migrate_all)
 {
 	if (is_zero_folio(folio) || is_huge_zero_folio(folio))
 		return -EFAULT;
@@ -2386,19 +2352,13 @@ static int __add_folio_for_migration(struct folio *folio,
 	if (folio_nid(folio) == node)
 		return 0;
 
-	if (folio_test_hugetlb(folio)) {
-		/* fw->ptep aliases fw->pmdp and fw->pudp. */
-		if (!migrate_all && hugetlb_folio_maybe_mapped_shared(folio, fw->ptep))
-			return -EACCES;
-		if (folio_isolate_hugetlb(folio, pagelist))
-			return 1;
-		return -EBUSY;
-	}
-
-	if (!migrate_all && folio_maybe_mapped_shared(folio))
+	if (folio_maybe_mapped_shared(folio) && !migrate_all)
 		return -EACCES;
 
-	if (folio_isolate_lru(folio)) {
+	if (folio_test_hugetlb(folio)) {
+		if (folio_isolate_hugetlb(folio, pagelist))
+			return 1;
+	} else if (folio_isolate_lru(folio)) {
 		list_add_tail(&folio->lru, pagelist);
 		node_stat_mod_folio(folio,
 			NR_ISOLATED_ANON + folio_is_file_lru(folio),
@@ -2433,8 +2393,8 @@ static int add_folio_for_migration(struct mm_struct *mm, const void __user *p,
 	if (vma && vma_migratable(vma)) {
 		folio = folio_walk_start(&fw, vma, addr, FW_ZEROPAGE);
 		if (folio) {
-			err = __add_folio_for_migration(folio, &fw, node,
-							pagelist, migrate_all);
+			err = __add_folio_for_migration(folio, node, pagelist,
+							migrate_all);
 			folio_walk_end(&fw, vma);
 		} else {
 			err = -ENOENT;
@@ -2665,7 +2625,6 @@ static int do_pages_stat(struct mm_struct *mm, unsigned long nr_pages,
 
 		chunk_offset += chunk_nr;
 		nr_pages -= chunk_nr;
-		cond_resched();
 	}
 	return nr_pages ? -EFAULT : 0;
 }
@@ -2822,8 +2781,7 @@ int migrate_misplaced_folio_prepare(struct folio *folio,
 		 * See folio_maybe_mapped_shared() on possible imprecision
 		 * when we cannot easily detect if a folio is shared.
 		 */
-		if (vma_test(vma, VMA_EXEC_BIT) &&
-		    folio_maybe_mapped_shared(folio))
+		if ((vma->vm_flags & VM_EXEC) && folio_maybe_mapped_shared(folio))
 			return -EACCES;
 
 		/*

@@ -274,8 +274,7 @@ long hugetlb_change_protection(struct vm_area_struct *vma,
 		unsigned long cp_flags);
 void hugetlb_unshare_all_pmds(struct vm_area_struct *vma);
 void fixup_hugetlb_reservations(struct vm_area_struct *vma);
-void hugetlb_split(struct vm_area_struct *vma, struct vm_area_struct *new,
-		unsigned long addr);
+void hugetlb_split(struct vm_area_struct *vma, unsigned long addr);
 
 unsigned int arch_hugetlb_cma_order(void);
 
@@ -458,8 +457,7 @@ static inline void fixup_hugetlb_reservations(struct vm_area_struct *vma)
 {
 }
 
-static inline void hugetlb_split(struct vm_area_struct *vma,
-		struct vm_area_struct *new, unsigned long addr) {}
+static inline void hugetlb_split(struct vm_area_struct *vma, unsigned long addr) {}
 
 #endif /* !CONFIG_HUGETLB_PAGE */
 
@@ -592,8 +590,6 @@ hugetlb_get_unmapped_area(struct file *file, unsigned long addr,
  * HPG_restore_reserve - Set when a hugetlb page consumes a reservation at
  *	allocation time.  Cleared when page is fully instantiated.  Free
  *	routine checks flag to restore a reservation on error paths.
- *	Cleared when allocating using a subpool reservation, which the
- *	free routine returns to the subpool.
  *	Synchronization:  Examined or modified by code that knows it has
  *	the only reference to page.  i.e. After allocation but before use
  *	or when the page is being freed.
@@ -612,6 +608,7 @@ hugetlb_get_unmapped_area(struct file *file, unsigned long addr,
  *	modifications require hugetlb_lock.
  * HPG_freed - Set when page is on the free lists.
  *	Synchronization: hugetlb_lock held for examination and modification.
+ * HPG_vmemmap_optimized - Set when the vmemmap pages of the page are freed.
  * HPG_raw_hwp_unreliable - Set when the hugetlb page has a hwpoison sub-page
  *     that is not tracked by raw_hwp_page list.
  */
@@ -620,6 +617,7 @@ enum hugetlb_page_flags {
 	HPG_migratable,
 	HPG_temporary,
 	HPG_freed,
+	HPG_vmemmap_optimized,
 	HPG_raw_hwp_unreliable,
 	HPG_cma,
 	__NR_HPAGEFLAGS,
@@ -679,6 +677,7 @@ HPAGEFLAG(RestoreReserve, restore_reserve)
 HPAGEFLAG(Migratable, migratable)
 HPAGEFLAG(Temporary, temporary)
 HPAGEFLAG(Freed, freed)
+HPAGEFLAG(VmemmapOptimized, vmemmap_optimized)
 HPAGEFLAG(RawHwpUnreliable, raw_hwp_unreliable)
 HPAGEFLAG(Cma, cma)
 
@@ -699,8 +698,6 @@ struct hstate {
 	unsigned long free_huge_pages;
 	unsigned long resv_huge_pages;
 	unsigned long surplus_huge_pages;
-	/* Included in nr_huge_pages; not exported separately to userspace. */
-	unsigned long temporary_huge_pages;
 	unsigned long nr_overcommit_huge_pages;
 	struct list_head hugepage_activelist;
 	struct list_head hugepage_freelists[MAX_NUMNODES];
@@ -708,7 +705,6 @@ struct hstate {
 	unsigned int nr_huge_pages_node[MAX_NUMNODES];
 	unsigned int free_huge_pages_node[MAX_NUMNODES];
 	unsigned int surplus_huge_pages_node[MAX_NUMNODES];
-	unsigned int temporary_huge_pages_node[MAX_NUMNODES];
 	char name[HSTATE_NAME_LEN];
 };
 
@@ -811,7 +807,7 @@ static inline unsigned long huge_page_mask(struct hstate *h)
 	return h->mask;
 }
 
-static inline unsigned int huge_page_order(const struct hstate *h)
+static inline unsigned int huge_page_order(struct hstate *h)
 {
 	return h->order;
 }
@@ -819,18 +815,6 @@ static inline unsigned int huge_page_order(const struct hstate *h)
 static inline unsigned huge_page_shift(struct hstate *h)
 {
 	return h->order + PAGE_SHIFT;
-}
-
-static inline bool hugetlb_pgoff_valid(struct address_space *mapping,
-		pgoff_t idx, bool partial)
-{
-	struct hstate *h = hstate_inode(mapping->host);
-	u64 size = i_size_read(mapping->host);
-
-	if (partial)
-		size = round_up(size, huge_page_size(h));
-
-	return idx < (size >> huge_page_shift(h));
 }
 
 /**
@@ -1230,7 +1214,7 @@ static inline unsigned long huge_page_mask(struct hstate *h)
 	return PAGE_MASK;
 }
 
-static inline unsigned int huge_page_order(const struct hstate *h)
+static inline unsigned int huge_page_order(struct hstate *h)
 {
 	return 0;
 }
@@ -1384,22 +1368,6 @@ static inline bool hugetlb_pmd_shared(pte_t *pte)
 	return false;
 }
 #endif
-
-#ifdef CONFIG_HUGETLB_PAGE
-static inline bool hugetlb_folio_maybe_mapped_shared(struct folio *folio,
-		pte_t *ptep)
-{
-	if (folio_maybe_mapped_shared(folio))
-		return true;
-	return folio_size(folio) == PMD_SIZE && hugetlb_pmd_shared(ptep);
-}
-#else /* !CONFIG_HUGETLB_PAGE */
-static inline bool hugetlb_folio_maybe_mapped_shared(struct folio *folio,
-		pte_t *ptep)
-{
-	return true;
-}
-#endif /* CONFIG_HUGETLB_PAGE */
 
 bool want_pmd_share(struct vm_area_struct *vma, unsigned long addr);
 

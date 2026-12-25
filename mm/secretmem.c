@@ -189,7 +189,14 @@ static void secretmem_destroy_inode_priv(struct inode *inode)
 	free_uid(state->user);
 	kfree(state);
 	inode->i_private = NULL;
+}
+
+static int secretmem_release(struct inode *inode, struct file *file)
+{
 	atomic_dec(&secretmem_users);
+	secretmem_destroy_inode_priv(inode);
+
+	return 0;
 }
 
 static int secretmem_mmap_prepare(struct vm_area_desc *desc)
@@ -209,6 +216,7 @@ bool vma_is_secretmem(struct vm_area_struct *vma)
 }
 
 static const struct file_operations secretmem_fops = {
+	.release	= secretmem_release,
 	.mmap_prepare	= secretmem_mmap_prepare,
 };
 
@@ -266,7 +274,6 @@ static int secretmem_init_inode_priv(struct inode *inode)
 
 	state->user = get_uid(current_user());
 	inode->i_private = state;
-	atomic_inc(&secretmem_users);
 	return 0;
 }
 
@@ -289,7 +296,7 @@ static struct file *secretmem_file_create(unsigned long flags)
 				 O_RDWR | O_LARGEFILE, &secretmem_fops);
 	if (IS_ERR(file)) {
 		err = PTR_ERR(file);
-		goto err_free_inode;
+		goto err_free_priv;
 	}
 
 	mapping_set_gfp_mask(inode->i_mapping, GFP_USER);
@@ -302,7 +309,11 @@ static struct file *secretmem_file_create(unsigned long flags)
 	inode->i_mode |= S_IFREG;
 	inode->i_size = 0;
 
+	atomic_inc(&secretmem_users);
+
 	return file;
+err_free_priv:
+	secretmem_destroy_inode_priv(inode);
 err_free_inode:
 	iput(inode);
 	return ERR_PTR(err);
@@ -324,20 +335,6 @@ SYSCALL_DEFINE1(memfd_secret, unsigned int, flags)
 	return FD_ADD(flags & O_CLOEXEC, secretmem_file_create(flags));
 }
 
-static void secretmem_evict_inode(struct inode *inode)
-{
-	truncate_inode_pages_final(&inode->i_data);
-	clear_inode(inode);
-	/* The root has no state; failed setup can call iput() before attachment. */
-	if (inode->i_private)
-		secretmem_destroy_inode_priv(inode);
-}
-
-static const struct super_operations secretmem_super_ops = {
-	.statfs		= simple_statfs,
-	.evict_inode	= secretmem_evict_inode,
-};
-
 static int secretmem_init_fs_context(struct fs_context *fc)
 {
 	struct pseudo_fs_context *ctx;
@@ -345,7 +342,6 @@ static int secretmem_init_fs_context(struct fs_context *fc)
 	ctx = init_pseudo(fc, SECRETMEM_MAGIC);
 	if (!ctx)
 		return -ENOMEM;
-	ctx->ops = &secretmem_super_ops;
 
 	return 0;
 }
@@ -362,10 +358,8 @@ static int __init secretmem_init(void)
 		return 0;
 
 	secretmem_mnt = kern_mount(&secretmem_fs);
-	if (IS_ERR(secretmem_mnt)) {
-		secretmem_enable = false;
+	if (IS_ERR(secretmem_mnt))
 		return PTR_ERR(secretmem_mnt);
-	}
 
 	return 0;
 }

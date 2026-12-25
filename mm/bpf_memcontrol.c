@@ -154,12 +154,11 @@ __bpf_kfunc unsigned long bpf_mem_cgroup_page_state(struct mem_cgroup *memcg, in
  * bpf_mem_cgroup_flush_stats - Flush memory cgroup's statistics
  * @memcg: memory cgroup
  *
- * Flush the memory cgroup subtree and propagate its statistics up the cgroup
- * tree, regardless of the number of pending updates.
+ * Propagate memory cgroup's statistics up the cgroup tree.
  */
 __bpf_kfunc void bpf_mem_cgroup_flush_stats(struct mem_cgroup *memcg)
 {
-	mem_cgroup_flush_stats_force(memcg);
+	mem_cgroup_flush_stats(memcg);
 }
 
 /**
