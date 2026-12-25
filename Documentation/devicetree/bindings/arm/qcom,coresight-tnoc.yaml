@@ -78,10 +78,7 @@ required:
   - in-ports
   - out-ports
 
-allOf:
-  - $ref: /schemas/arm/primecell.yaml#
-
-unevaluatedProperties: false
+additionalProperties: false
 
 examples:
   - |

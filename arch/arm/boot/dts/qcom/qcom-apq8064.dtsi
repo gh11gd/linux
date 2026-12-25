@@ -116,7 +116,6 @@
 					hysteresis = <2000>;
 					type = "passive";
 				};
-
 				cpu_crit0: trip1 {
 					temperature = <110000>;
 					hysteresis = <2000>;
@@ -138,7 +137,6 @@
 					hysteresis = <2000>;
 					type = "passive";
 				};
-
 				cpu_crit1: trip1 {
 					temperature = <110000>;
 					hysteresis = <2000>;
@@ -160,7 +158,6 @@
 					hysteresis = <2000>;
 					type = "passive";
 				};
-
 				cpu_crit2: trip1 {
 					temperature = <110000>;
 					hysteresis = <2000>;
@@ -182,7 +179,6 @@
 					hysteresis = <2000>;
 					type = "passive";
 				};
-
 				cpu_crit3: trip1 {
 					temperature = <110000>;
 					hysteresis = <2000>;
@@ -482,6 +478,7 @@
 				#size-cells = <0>;
 				status = "disabled";
 			};
+
 		};
 
 		gsbi2: gsbi@12480000 {
@@ -710,7 +707,6 @@
 			tsens_calib: calib@404 {
 				reg = <0x404 0x10>;
 			};
-
 			tsens_backup: backup-calib@414 {
 				reg = <0x414 0x10>;
 			};
@@ -916,8 +912,8 @@
 
 		sata0: sata@29000000 {
 			compatible = "qcom,apq8064-ahci", "generic-ahci";
-			status = "disabled";
-			reg = <0x29000000 0x180>;
+			status	 = "disabled";
+			reg	 = <0x29000000 0x180>;
 			interrupts = <GIC_SPI 209 IRQ_TYPE_LEVEL_HIGH>;
 
 			clocks = <&gcc SFAB_SATA_S_H_CLK>,
@@ -1181,6 +1177,7 @@
 			};
 		};
 
+
 		dsi0_phy: phy@4700200 {
 			compatible = "qcom,dsi-phy-28nm-8960";
 			#clock-cells = <1>;
@@ -1251,6 +1248,7 @@
 				};
 			};
 		};
+
 
 		dsi1_phy: dsi-phy@5800200 {
 			compatible = "qcom,dsi-phy-28nm-8960";
@@ -1598,21 +1596,18 @@
 						remote-endpoint = <&etm0_out>;
 					};
 				};
-
 				port@1 {
 					reg = <1>;
 					funnel_in1: endpoint {
 						remote-endpoint = <&etm1_out>;
 					};
 				};
-
 				port@4 {
 					reg = <4>;
 					funnel_in4: endpoint {
 						remote-endpoint = <&etm2_out>;
 					};
 				};
-
 				port@5 {
 					reg = <5>;
 					funnel_in5: endpoint {
@@ -1703,5 +1698,4 @@
 		};
 	};
 };
-
 #include "qcom-apq8064-pins.dtsi"

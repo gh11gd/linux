@@ -4,11 +4,6 @@
  */
 
 / {
-	aliases {
-		rtc0 = &m41t0m6;
-		rtc1 = &snvs_rtc;
-	};
-
 	chosen {
 		stdout-path = "serial0:115200n8";
 	};
@@ -54,11 +49,6 @@
 };
 
 &adc1 {
-	status = "okay";
-};
-
-/* Colibri SSP */
-&ecspi1 {
 	status = "okay";
 };
 

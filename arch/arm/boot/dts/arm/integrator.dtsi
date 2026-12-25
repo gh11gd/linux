@@ -71,7 +71,7 @@
 		};
 	};
 
-	fpga-bus {
+	fpga {
 		compatible = "simple-bus";
 		#address-cells = <1>;
 		#size-cells = <1>;

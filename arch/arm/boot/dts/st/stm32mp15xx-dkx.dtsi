@@ -13,7 +13,6 @@
 		serial0 = &uart4;
 		serial1 = &usart3;
 		serial2 = &uart7;
-		watchdog0 = &iwdg1;
 	};
 
 	memory@c0000000 {
@@ -512,11 +511,6 @@
 	status = "okay";
 };
 
-&iwdg1 {
-	timeout-sec = <32>;
-	status = "okay";
-};
-
 &iwdg2 {
 	timeout-sec = <32>;
 	status = "okay";
@@ -753,7 +747,7 @@
 		pinctrl-names = "default", "sleep";
 		status = "okay";
 	};
-	timer@b {
+	timer@11 {
 		status = "okay";
 	};
 };

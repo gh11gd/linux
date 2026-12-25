@@ -411,7 +411,7 @@
 		pinctrl-names = "default", "sleep";
 		status = "okay";
 	};
-	timer@b {
+	timer@11 {
 		status = "okay";
 	};
 };

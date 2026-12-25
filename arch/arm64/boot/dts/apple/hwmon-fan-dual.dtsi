@@ -8,11 +8,11 @@
 #include "hwmon-fan.dtsi"
 
 &smc_hwmon {
-	fan-f0ac {
+	fan-F0Ac {
 		label = "Fan 1";
 	};
 
-	fan-f1ac {
+	fan-F1Ac {
 		apple,key-id = "F1Ac";
 		label = "Fan 2";
 		apple,fan-minimum = "F1Mn";

@@ -130,10 +130,6 @@
 	};
 };
 
-&adc {
-	status = "okay";
-};
-
 &audio_extal_clk {
 	clock-frequency = <22579200>;
 };
@@ -307,14 +303,6 @@
 				       <100000000>,
 				       <100000000>;
 	};
-};
-
-&isp {
-	status = "okay";
-};
-
-&ivc {
-	status = "okay";
 };
 
 &mdio0 {

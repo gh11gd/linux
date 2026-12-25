@@ -40,12 +40,6 @@
 		stdout-path = &lpuart1;
 	};
 
-	dmic: dmic {
-		compatible = "dmic-codec";
-		#sound-dai-cells = <0>;
-		num-channels = <4>;
-	};
-
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -180,10 +174,6 @@
 		pri-dai-link {
 			link-name = "micfil hifi";
 			format = "i2s";
-
-			codec {
-				sound-dai = <&dmic>;
-			};
 
 			cpu {
 				sound-dai = <&micfil>;
@@ -371,7 +361,7 @@
 		compatible = "nxp,pca9451a";
 		reg = <0x25>;
 		interrupt-parent = <&pcal6524>;
-		interrupts = <11 IRQ_TYPE_LEVEL_LOW>;
+		interrupts = <11 IRQ_TYPE_EDGE_FALLING>;
 
 		regulators {
 			buck1: BUCK1 {

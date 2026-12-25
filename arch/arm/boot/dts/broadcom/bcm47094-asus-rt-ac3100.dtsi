@@ -152,8 +152,17 @@
 			nvmem-cell-names = "mac-address";
 		};
 
+		port@5 {
+			label = "cpu";
+		};
 
+		port@7 {
+			label = "cpu";
+		};
 
+		port@8 {
+			label = "cpu";
+		};
 	};
 };
 

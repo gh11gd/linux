@@ -47,25 +47,22 @@
 	non-removable;
 	no-sdio;
 	no-sd;
-
 	status = "okay";
 };
 
 &gmac0 {
-	pinctrl-0 = <&gmac0_pins>, <&mdio0_pins>;
 	pinctrl-names = "default";
+	pinctrl-0 = <&gmac0_pins>, <&mdio0_pins>;
 	phy-handle = <&phy0>;
 	phy-mode = "rgmii-id";
-
 	status = "okay";
 };
 
 &gmac1 {
-	pinctrl-0 = <&gmac1_pins>;
 	pinctrl-names = "default";
+	pinctrl-0 = <&gmac1_pins>;
 	phy-handle = <&phy1>;
 	phy-mode = "rgmii-id";
-
 	status = "okay";
 };
 
@@ -114,21 +111,6 @@
 
 &padctrl0_apsys {
 	gmac0_pins: gmac0-0 {
-		rx-pins {
-			pins = "GMAC0_RX_CLK",
-			       "GMAC0_RXDV",
-			       "GMAC0_RXD0",
-			       "GMAC0_RXD1",
-			       "GMAC0_RXD2",
-			       "GMAC0_RXD3";
-			function = "gmac0";
-			bias-disable;
-			drive-strength = <1>;
-			input-enable;
-			input-schmitt-disable;
-			slew-rate = <0>;
-		};
-
 		tx-pins {
 			pins = "GMAC0_TX_CLK",
 			       "GMAC0_TXEN",
@@ -143,24 +125,24 @@
 			input-schmitt-disable;
 			slew-rate = <0>;
 		};
-	};
 
-	gmac1_pins: gmac1-0 {
 		rx-pins {
-			pins = "GPIO2_19", /* GMAC1_RX_CLK */
-			       "GPIO2_25", /* GMAC1_RXDV */
-			       "GPIO2_30", /* GMAC1_RXD0 */
-			       "GPIO2_31", /* GMAC1_RXD1 */
-			       "GPIO3_0",  /* GMAC1_RXD2 */
-			       "GPIO3_1";  /* GMAC1_RXD3 */
-			function = "gmac1";
+			pins = "GMAC0_RX_CLK",
+			       "GMAC0_RXDV",
+			       "GMAC0_RXD0",
+			       "GMAC0_RXD1",
+			       "GMAC0_RXD2",
+			       "GMAC0_RXD3";
+			function = "gmac0";
 			bias-disable;
 			drive-strength = <1>;
 			input-enable;
 			input-schmitt-disable;
 			slew-rate = <0>;
 		};
+	};
 
+	gmac1_pins: gmac1-0 {
 		tx-pins {
 			pins = "GPIO2_18", /* GMAC1_TX_CLK */
 			       "GPIO2_20", /* GMAC1_TXEN */
@@ -172,6 +154,21 @@
 			bias-disable;
 			drive-strength = <25>;
 			input-disable;
+			input-schmitt-disable;
+			slew-rate = <0>;
+		};
+
+		rx-pins {
+			pins = "GPIO2_19", /* GMAC1_RX_CLK */
+			       "GPIO2_25", /* GMAC1_RXDV */
+			       "GPIO2_30", /* GMAC1_RXD0 */
+			       "GPIO2_31", /* GMAC1_RXD1 */
+			       "GPIO3_0",  /* GMAC1_RXD2 */
+			       "GPIO3_1";  /* GMAC1_RXD3 */
+			function = "gmac1";
+			bias-disable;
+			drive-strength = <1>;
+			input-enable;
 			input-schmitt-disable;
 			slew-rate = <0>;
 		};
@@ -203,6 +200,5 @@
 &sdio0 {
 	bus-width = <4>;
 	max-frequency = <198000000>;
-
 	status = "okay";
 };

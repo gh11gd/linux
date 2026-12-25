@@ -269,10 +269,6 @@
 			   <GCC_LPASS_SWAY_CLK>;
 };
 
-&gpi_dma0 {
-	status = "okay";
-};
-
 &gpi_dma1 {
 	status = "okay";
 };
@@ -420,13 +416,6 @@
 
 &pm8998_resin {
 	linux,code = <KEY_VOLUMEDOWN>;
-	status = "okay";
-};
-
-&pmi8998_vbus {
-	regulator-min-microamp = <500000>;
-	regulator-max-microamp = <1500000>;
-
 	status = "okay";
 };
 

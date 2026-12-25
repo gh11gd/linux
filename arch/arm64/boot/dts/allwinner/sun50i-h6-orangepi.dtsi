@@ -5,12 +5,13 @@
 /dts-v1/;
 
 #include "sun50i-h6.dtsi"
-#include "sun50i-h6-cpu-opp.dtsi"
-#include "sun50i-h6-gpu-opp.dtsi"
 
 #include <dt-bindings/gpio/gpio.h>
 
 / {
+	model = "OrangePi One Plus";
+	compatible = "xunlong,orangepi-one-plus", "allwinner,sun50i-h6";
+
 	aliases {
 		serial0 = &uart0;
 	};
@@ -43,16 +44,12 @@
 
 		led-0 {
 			label = "orangepi:red:power";
-			pinctrl-names = "default";
-			pinctrl-0 = <&led_red_pin>;
 			gpios = <&r_pio 0 4 GPIO_ACTIVE_HIGH>; /* PL4 */
 			default-state = "on";
 		};
 
 		led-1 {
 			label = "orangepi:green:status";
-			pinctrl-names = "default";
-			pinctrl-0 = <&led_green_pin>;
 			gpios = <&r_pio 0 7 GPIO_ACTIVE_HIGH>; /* PL7 */
 		};
 	};
@@ -65,22 +62,6 @@
 		regulator-max-microvolt = <5000000>;
 		regulator-always-on;
 	};
-};
-
-&cpu0 {
-	cpu-supply = <&reg_dcdca>;
-};
-
-&cpu1 {
-	cpu-supply = <&reg_dcdca>;
-};
-
-&cpu2 {
-	cpu-supply = <&reg_dcdca>;
-};
-
-&cpu3 {
-	cpu-supply = <&reg_dcdca>;
 };
 
 &de {
@@ -101,7 +82,6 @@
 };
 
 &hdmi {
-	hvcc-supply = <&reg_bldo2>;
 	status = "okay";
 };
 
@@ -130,7 +110,7 @@
 &pio {
 	vcc-pc-supply = <&reg_bldo2>;
 	vcc-pd-supply = <&reg_cldo1>;
-	vcc-pg-supply = <&reg_bldo3>;
+	vcc-pg-supply = <&reg_aldo1>;
 };
 
 &r_i2c {
@@ -167,8 +147,11 @@
 				regulator-name = "vcc-ac200";
 			};
 
-			aldo3 {
-				/* unused */
+			reg_aldo3: aldo3 {
+				regulator-always-on;
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-name = "vcc25-dram";
 			};
 
 			reg_bldo1: bldo1 {
@@ -203,19 +186,22 @@
 				regulator-name = "vcc-3v3";
 			};
 
-			cldo2 {
-				/* unused */
+			reg_cldo2: cldo2 {
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-name = "vcc-wifi-1";
 			};
 
-			cldo3 {
-				/* unused */
+			reg_cldo3: cldo3 {
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-name = "vcc-wifi-2";
 			};
 
 			reg_dcdca: dcdca {
 				regulator-always-on;
 				regulator-min-microvolt = <810000>;
-				regulator-max-microvolt = <1160000>;
-				regulator-ramp-delay = <2500>;
+				regulator-max-microvolt = <1080000>;
 				regulator-name = "vdd-cpu";
 			};
 
@@ -223,7 +209,6 @@
 				regulator-enable-ramp-delay = <32000>;
 				regulator-min-microvolt = <810000>;
 				regulator-max-microvolt = <1080000>;
-				regulator-ramp-delay = <2500>;
 				regulator-name = "vdd-gpu";
 			};
 
@@ -254,18 +239,6 @@
 
 &r_pio {
 	vcc-pm-supply = <&reg_bldo3>;
-
-	led_green_pin: led-green-pin {
-		pins = "PL7";
-		function = "gpio_out";
-		drive-strength = <10>;
-	};
-
-	led_red_pin: led-red-pin {
-		pins = "PL4";
-		function = "gpio_out";
-		drive-strength = <10>;
-	};
 };
 
 &rtc {
@@ -280,7 +253,8 @@
 
 &usb2otg {
 	/*
-	 * OrangePi H6 boards don't have a controllable VBUS on USB0.
+	 * OrangePi Lite 2 and One Plus, where this DT is used, don't
+	 * have a controllable VBUS even though they do have an ID pin.
 	 * Using it as anything but a USB host is unsafe.
 	 */
 	dr_mode = "host";
@@ -288,11 +262,7 @@
 };
 
 &usb2phy {
-	/*
-	 * USB0 ID detect (PC6 on One Plus and Lite 2, PC15 on Orange Pi 3;
-	 * absent on 3 LTS) is not assigned because usb2otg is forced to
-	 * host-only mode and Port C has no IRQ support (causing polling).
-	 */
+	usb0_id_det-gpios = <&pio 2 6 GPIO_ACTIVE_HIGH>; /* PC6 */
 	usb0_vbus-supply = <&reg_vcc5v>;
 	usb3_vbus-supply = <&reg_vcc5v>;
 	status = "okay";

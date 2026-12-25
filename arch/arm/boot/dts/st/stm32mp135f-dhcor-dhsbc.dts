@@ -349,7 +349,7 @@
 		pinctrl-names = "default", "sleep";
 		status = "okay";
 	};
-	timer@c {
+	timer@12 {
 		status = "okay";
 	};
 };

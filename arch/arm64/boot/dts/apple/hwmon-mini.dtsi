@@ -9,7 +9,7 @@
 #include "hwmon-fan.dtsi"
 
 &smc_hwmon {
-	temperature-tw0p {
+	temperature-TW0P {
 		apple,key-id = "TW0P";
 		label = "WiFi/BT Module Temp";
 	};

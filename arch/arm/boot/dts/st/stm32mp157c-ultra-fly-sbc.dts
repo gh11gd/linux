@@ -1058,7 +1058,7 @@
 		status = "okay";
 	};
 
-	timer@10 {
+	timer@16 {
 		status = "okay";
 	};
 };

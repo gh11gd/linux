@@ -21,7 +21,7 @@
 
 	aliases {
 		bluetooth0 = &bluetooth;
-		serial0 = &uart3;
+		hsuart0 = &uart3;
 		wifi0 = &wifi;
 	};
 

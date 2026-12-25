@@ -33,8 +33,7 @@
 };
 
 &sai1 {
-	/delete-property/ pinctrl-0;
-	/delete-property/ pinctrl-names;
+	pinctrl-0 = <>;
 	status = "okay";
 };
 

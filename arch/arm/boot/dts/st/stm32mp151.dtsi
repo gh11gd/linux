@@ -31,12 +31,6 @@
 		interrupt-parent = <&intc>;
 	};
 
-	arm_wdt: watchdog {
-		compatible = "arm,smc-wdt";
-		arm,smc-id = <0xbc000000>;
-		status = "disabled";
-	};
-
 	psci {
 		compatible = "arm,psci-1.0";
 		method = "smc";
@@ -638,7 +632,7 @@
 
 				timer@1 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0x1>;
+					reg = <1>;
 					status = "disabled";
 				};
 
@@ -675,7 +669,7 @@
 
 				timer@2 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0x2>;
+					reg = <2>;
 					status = "disabled";
 				};
 
@@ -710,7 +704,7 @@
 
 				timer@3 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0x3>;
+					reg = <3>;
 					status = "disabled";
 				};
 
@@ -747,7 +741,7 @@
 
 				timer@4 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0x4>;
+					reg = <4>;
 					status = "disabled";
 				};
 
@@ -778,7 +772,7 @@
 
 				timer@5 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0x5>;
+					reg = <5>;
 					status = "disabled";
 				};
 			};
@@ -804,7 +798,7 @@
 
 				timer@6 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0x6>;
+					reg = <6>;
 					status = "disabled";
 				};
 			};
@@ -832,9 +826,9 @@
 					status = "disabled";
 				};
 
-				timer@b {
+				timer@11 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0xb>;
+					reg = <11>;
 					status = "disabled";
 				};
 			};
@@ -862,9 +856,9 @@
 					status = "disabled";
 				};
 
-				timer@c {
+				timer@12 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0xc>;
+					reg = <12>;
 					status = "disabled";
 				};
 			};
@@ -892,9 +886,9 @@
 					status = "disabled";
 				};
 
-				timer@d {
+				timer@13 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0xd>;
+					reg = <13>;
 					status = "disabled";
 				};
 			};
@@ -919,7 +913,7 @@
 
 				trigger@0 {
 					compatible = "st,stm32-lptimer-trigger";
-					reg = <0x0>;
+					reg = <0>;
 					status = "disabled";
 				};
 
@@ -1222,7 +1216,7 @@
 
 				timer@0 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0x0>;
+					reg = <0>;
 					status = "disabled";
 				};
 
@@ -1264,7 +1258,7 @@
 
 				timer@7 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0x7>;
+					reg = <7>;
 					status = "disabled";
 				};
 
@@ -1357,9 +1351,9 @@
 					status = "disabled";
 				};
 
-				timer@e {
+				timer@14 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0xe>;
+					reg = <14>;
 					status = "disabled";
 				};
 			};
@@ -1390,9 +1384,9 @@
 					status = "disabled";
 				};
 
-				timer@f {
+				timer@15 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0xf>;
+					reg = <15>;
 					status = "disabled";
 				};
 			};
@@ -1423,9 +1417,9 @@
 					status = "disabled";
 				};
 
-				timer@10 {
+				timer@16 {
 					compatible = "st,stm32h7-timer-trigger";
-					reg = <0x10>;
+					reg = <16>;
 					status = "disabled";
 				};
 			};
@@ -1781,7 +1775,7 @@
 
 				trigger@1 {
 					compatible = "st,stm32-lptimer-trigger";
-					reg = <0x1>;
+					reg = <1>;
 					status = "disabled";
 				};
 
@@ -1811,7 +1805,7 @@
 
 				trigger@2 {
 					compatible = "st,stm32-lptimer-trigger";
-					reg = <0x2>;
+					reg = <2>;
 					status = "disabled";
 				};
 			};
@@ -2040,16 +2034,6 @@
 				wakeup-source;
 				i2c-analog-filter;
 				access-controllers = <&etzpc 5>;
-				status = "disabled";
-			};
-
-			iwdg1: watchdog@5c003000 {
-				compatible = "st,stm32mp1-iwdg";
-				reg = <0x5c003000 0x400>;
-				interrupts = <GIC_SPI 150 IRQ_TYPE_LEVEL_HIGH>;
-				clocks = <&rcc IWDG1>, <&rcc CK_LSI>;
-				clock-names = "pclk", "lsi";
-				access-controllers = <&etzpc 2>;
 				status = "disabled";
 			};
 

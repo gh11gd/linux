@@ -120,9 +120,11 @@
 };
 
 &usb {
-	dr_mode = "host";
-
 	status = "okay";
+};
+
+&usb_dwc {
+	dr_mode = "host";
 };
 
 &usbphy0 {

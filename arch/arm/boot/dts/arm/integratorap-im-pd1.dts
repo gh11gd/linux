@@ -250,7 +250,7 @@
 		memory-region = <&impd1_ram>;
 		dma-ranges;
 
-		port {
+		port@0 {
 			#address-cells = <1>;
 			#size-cells = <0>;
 

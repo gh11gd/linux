@@ -154,4 +154,3 @@
 
 /* Include AM62P specific peripherals */
 #include "k3-am62p-main.dtsi"
-#include "k3-am62p-wakeup.dtsi"
