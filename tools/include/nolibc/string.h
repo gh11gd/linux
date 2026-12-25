@@ -111,10 +111,11 @@ void *memchr(const void *s, int c, size_t len)
 static __attribute__((unused))
 char *strchr(const char *s, int c)
 {
-	do {
+	while (*s) {
 		if (*s == (char)c)
 			return (char *)s;
-	} while (*s++);
+		s++;
+	}
 	return NULL;
 }
 
@@ -298,10 +299,11 @@ char *strrchr(const char *s, int c)
 {
 	const char *ret = NULL;
 
-	do {
+	while (*s) {
 		if (*s == (char)c)
 			ret = s;
-	} while (*s++);
+		s++;
+	}
 	return (char *)ret;
 }
 
@@ -312,7 +314,7 @@ char *strstr(const char *haystack, const char *needle)
 
 	len_needle = strlen(needle);
 	if (!len_needle)
-		return (char *)haystack;
+		return NULL;
 
 	len_haystack = strlen(haystack);
 	while (len_haystack >= len_needle) {
