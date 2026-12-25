@@ -46,11 +46,6 @@ static inline char *user_passkey(struct ksmbd_user *user)
 	return user->passkey;
 }
 
-static inline size_t user_passkey_sz(struct ksmbd_user *user)
-{
-	return user->passkey_sz;
-}
-
 static inline char *user_name(struct ksmbd_user *user)
 {
 	return user->name;

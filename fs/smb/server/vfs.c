@@ -29,7 +29,6 @@
 #include "connection.h"
 #include "vfs.h"
 #include "vfs_cache.h"
-#include "secdesc.h"
 #include "smbacl.h"
 #include "ndr.h"
 #include "auth.h"
@@ -125,9 +124,6 @@ static int ksmbd_vfs_path_lookup(struct ksmbd_share_config *share_conf,
 void ksmbd_vfs_query_maximal_access(const struct mnt_idmap *idmap,
 				   struct dentry *dentry, __le32 *daccess)
 {
-	struct dentry *parent;
-	struct inode *parent_inode;
-
 	*daccess = cpu_to_le32(FILE_READ_ATTRIBUTES | READ_CONTROL |
 			       SYNCHRONIZE);
 
@@ -140,16 +136,11 @@ void ksmbd_vfs_query_maximal_access(const struct mnt_idmap *idmap,
 	if (!inode_permission(idmap, d_inode(dentry), MAY_OPEN | MAY_READ))
 		*daccess |= FILE_READ_DATA_LE | FILE_READ_EA_LE;
 
-	if (!inode_permission(idmap, d_inode(dentry), MAY_OPEN | MAY_EXEC) &&
-	    (S_ISDIR(d_inode(dentry)->i_mode) || (*daccess & FILE_READ_DATA_LE)))
+	if (!inode_permission(idmap, d_inode(dentry), MAY_OPEN | MAY_EXEC))
 		*daccess |= FILE_EXECUTE_LE;
 
-	parent = dget_parent(dentry);
-	parent_inode = d_inode(parent);
-	if (parent_inode &&
-	    !inode_permission(idmap, parent_inode, MAY_EXEC | MAY_WRITE))
+	if (!inode_permission(idmap, d_inode(dentry->d_parent), MAY_EXEC | MAY_WRITE))
 		*daccess |= FILE_DELETE_LE;
-	dput(parent);
 }
 
 /**
@@ -565,12 +556,6 @@ int ksmbd_vfs_write(struct ksmbd_work *work, struct ksmbd_file *fp,
 		goto out;
 	}
 
-	/* A device node is opened with O_PATH, whatever access was granted */
-	if (!(filp->f_mode & FMODE_WRITE)) {
-		err = -EACCES;
-		goto out;
-	}
-
 	if (!fp->is_posix_ctxt) {
 		err = check_lock_range(filp, *pos, *pos + count - 1, WRITE);
 		if (err) {
@@ -742,31 +727,24 @@ out1:
 	return err;
 }
 
-int ksmbd_vfs_check_rename_share(const struct path *old_path)
+int ksmbd_vfs_check_rename_share(struct ksmbd_work *work,
+				 const struct path *old_path)
 {
-	struct dentry *parent;
+	struct ksmbd_file *parent_fp;
 	int err = 0;
 
-	parent = dget_parent(old_path->dentry);
-	if (d_inode(parent) && ksmbd_dir_blocks_rename(parent)) {
+	parent_fp = ksmbd_lookup_fd_inode(old_path->dentry->d_parent);
+	if (!parent_fp)
+		return 0;
+
+	if ((parent_fp->daccess & FILE_DELETE_LE) ||
+	    (!parent_fp->attrib_only &&
+	     !(parent_fp->saccess & FILE_SHARE_DELETE_LE))) {
 		ksmbd_debug(VFS, "parent dir blocks delete sharing\n");
 		err = -ESHARE;
 	}
-	dput(parent);
+	ksmbd_fd_put(work, parent_fp);
 	return err;
-}
-
-/* Whether the DOS attributes stored for a file include read-only */
-static bool ksmbd_vfs_is_readonly(struct ksmbd_work *work,
-				  const struct mnt_idmap *idmap,
-				  struct dentry *dentry)
-{
-	struct xattr_dos_attrib da;
-
-	return test_share_config_flag(work->tcon->share_conf,
-				      KSMBD_SHARE_FLAG_STORE_DOS_ATTRS) &&
-	       ksmbd_vfs_get_dos_attrib_xattr(idmap, dentry, &da) > 0 &&
-	       da.attr & FILE_ATTRIBUTE_READONLY;
 }
 
 int ksmbd_vfs_rename(struct ksmbd_work *work, struct ksmbd_file *old_fp,
@@ -827,21 +805,7 @@ retry:
 		goto out3;
 	}
 
-	/*
-	 * An overwrite rename does not replace a directory or a read-only
-	 * file. A POSIX rename follows the POSIX rules instead.
-	 */
-	if (!old_fp->is_posix_ctxt &&
-	    !(flags & (RENAME_NOREPLACE | RENAME_EXCHANGE)) &&
-	    d_inode(rd.new_dentry) &&
-	    d_inode(rd.new_dentry) != d_inode(old_child) &&
-	    (d_is_dir(rd.new_dentry) ||
-	     ksmbd_vfs_is_readonly(work, rd.mnt_idmap, rd.new_dentry))) {
-		err = -EACCES;
-		goto out3;
-	}
-
-	err = ksmbd_vfs_check_rename_share(old_path);
+	err = ksmbd_vfs_check_rename_share(work, old_path);
 	if (err)
 		goto out3;
 
@@ -1666,15 +1630,13 @@ static struct xattr_smb_acl *ksmbd_vfs_make_xattr_posix_acl(const struct mnt_idm
 
 	posix_acls = get_inode_acl(inode, acl_type);
 	if (IS_ERR_OR_NULL(posix_acls))
-		return ERR_CAST(posix_acls);
+		return NULL;
 
 	smb_acl = kzalloc(sizeof(struct xattr_smb_acl) +
 			  sizeof(struct xattr_acl_entry) * posix_acls->a_count,
 			  KSMBD_DEFAULT_GFP);
-	if (!smb_acl) {
-		smb_acl = ERR_PTR(-ENOMEM);
+	if (!smb_acl)
 		goto out;
-	}
 
 	smb_acl->count = posix_acls->a_count;
 	pa_entry = posix_acls->a_entries;
@@ -1721,7 +1683,8 @@ out:
 int ksmbd_vfs_set_sd_xattr(struct ksmbd_conn *conn,
 			   const struct mnt_idmap *idmap,
 			   const struct path *path,
-			   const void *pntsd, int len)
+			   struct smb_ntsd *pntsd, int len,
+			   bool get_write)
 {
 	int rc;
 	struct ndr sd_ndr = {0}, acl_ndr = {0};
@@ -1729,15 +1692,6 @@ int ksmbd_vfs_set_sd_xattr(struct ksmbd_conn *conn,
 	struct xattr_smb_acl *smb_acl, *def_smb_acl = NULL;
 	struct dentry *dentry = path->dentry;
 	struct inode *inode = d_inode(dentry);
-	struct smb_ntsd *sd;
-
-	if (len < (int)sizeof(struct smb_ntsd))
-		return -EINVAL;
-
-	/* Shift the offsets in a copy and leave the caller's SD as it is */
-	sd = kmemdup(pntsd, len, KSMBD_DEFAULT_GFP);
-	if (!sd)
-		return -ENOMEM;
 
 	acl.version = 4;
 	acl.hash_type = XATTR_SD_HASH_TYPE_SHA256;
@@ -1746,29 +1700,23 @@ int ksmbd_vfs_set_sd_xattr(struct ksmbd_conn *conn,
 	memcpy(acl.desc, "posix_acl", 9);
 	acl.desc_len = 10;
 
-	sd->osidoffset =
-		cpu_to_le32(le32_to_cpu(sd->osidoffset) + NDR_NTSD_OFFSETOF);
-	sd->gsidoffset =
-		cpu_to_le32(le32_to_cpu(sd->gsidoffset) + NDR_NTSD_OFFSETOF);
-	sd->dacloffset =
-		cpu_to_le32(le32_to_cpu(sd->dacloffset) + NDR_NTSD_OFFSETOF);
+	pntsd->osidoffset =
+		cpu_to_le32(le32_to_cpu(pntsd->osidoffset) + NDR_NTSD_OFFSETOF);
+	pntsd->gsidoffset =
+		cpu_to_le32(le32_to_cpu(pntsd->gsidoffset) + NDR_NTSD_OFFSETOF);
+	pntsd->dacloffset =
+		cpu_to_le32(le32_to_cpu(pntsd->dacloffset) + NDR_NTSD_OFFSETOF);
 
-	acl.sd_buf = sd;
+	acl.sd_buf = (char *)pntsd;
 	acl.sd_size = len;
 
 	sha256(acl.sd_buf, acl.sd_size, acl.hash);
 
-	/* A POSIX ACL that cannot be read is hashed as none, as before */
 	smb_acl = ksmbd_vfs_make_xattr_posix_acl(idmap, inode,
 						 ACL_TYPE_ACCESS);
-	if (IS_ERR(smb_acl))
-		smb_acl = NULL;
-	if (S_ISDIR(inode->i_mode)) {
+	if (S_ISDIR(inode->i_mode))
 		def_smb_acl = ksmbd_vfs_make_xattr_posix_acl(idmap, inode,
 							     ACL_TYPE_DEFAULT);
-		if (IS_ERR(def_smb_acl))
-			def_smb_acl = NULL;
-	}
 
 	rc = ndr_encode_posix_acl(&acl_ndr, idmap, inode,
 				  smb_acl, def_smb_acl);
@@ -1787,28 +1735,23 @@ int ksmbd_vfs_set_sd_xattr(struct ksmbd_conn *conn,
 
 	rc = ksmbd_vfs_setxattr(idmap, path,
 				XATTR_NAME_SD, sd_ndr.data,
-				sd_ndr.offset, 0, true);
+				sd_ndr.offset, 0, get_write);
 	if (rc < 0)
-		pr_warn_ratelimited("failed to store the security descriptor of %pd: %d\n",
-				    dentry, rc);
+		pr_err("Failed to store XATTR ntacl :%d\n", rc);
 
 out:
 	kfree(sd_ndr.data);
 	kfree(acl_ndr.data);
 	kfree(smb_acl);
 	kfree(def_smb_acl);
-	kfree(sd);
 	return rc;
 }
 EXPORT_SYMBOL_IF_KUNIT(ksmbd_vfs_set_sd_xattr);
 
-/*
- * Returns -EBADMSG if the stored SD is malformed. The caller frees *@sd with
- * kvfree().
- */
 int ksmbd_vfs_get_sd_xattr(struct ksmbd_conn *conn,
 			   const struct mnt_idmap *idmap,
-			   struct dentry *dentry, struct ksmbd_sd **sd)
+			   struct dentry *dentry,
+			   struct smb_ntsd **pntsd)
 {
 	int rc;
 	struct ndr n;
@@ -1817,35 +1760,21 @@ int ksmbd_vfs_get_sd_xattr(struct ksmbd_conn *conn,
 	struct xattr_ntacl acl = {0};
 	struct xattr_smb_acl *smb_acl = NULL, *def_smb_acl = NULL;
 	__u8 cmp_hash[XATTR_SD_HASH_SIZE] = {0};
-	struct smb_ntsd *pntsd;
 
-	*sd = NULL;
 	rc = ksmbd_vfs_getxattr(idmap, dentry, XATTR_NAME_SD, &n.data);
 	if (rc <= 0)
-		return rc ?: -ENODATA;
+		return rc;
 
 	n.length = rc;
 	rc = ndr_decode_v4_ntacl(&n, &acl);
 	if (rc)
 		goto out_free;
 
-	/* ACL read failures must not masquerade as a stale SD */
 	smb_acl = ksmbd_vfs_make_xattr_posix_acl(idmap, inode,
 						 ACL_TYPE_ACCESS);
-	if (IS_ERR(smb_acl)) {
-		rc = PTR_ERR(smb_acl) == -ENOMEM ? -ENOMEM : -EIO;
-		smb_acl = NULL;
-		goto out_free;
-	}
-	if (S_ISDIR(inode->i_mode)) {
+	if (S_ISDIR(inode->i_mode))
 		def_smb_acl = ksmbd_vfs_make_xattr_posix_acl(idmap, inode,
 							     ACL_TYPE_DEFAULT);
-		if (IS_ERR(def_smb_acl)) {
-			rc = PTR_ERR(def_smb_acl) == -ENOMEM ? -ENOMEM : -EIO;
-			def_smb_acl = NULL;
-			goto out_free;
-		}
-	}
 
 	rc = ndr_encode_posix_acl(&acl_ndr, idmap, inode, smb_acl,
 				  def_smb_acl);
@@ -1857,35 +1786,34 @@ int ksmbd_vfs_get_sd_xattr(struct ksmbd_conn *conn,
 	sha256(acl_ndr.data, acl_ndr.offset, cmp_hash);
 
 	if (memcmp(cmp_hash, acl.posix_acl_hash, XATTR_SD_HASH_SIZE)) {
-		ksmbd_debug(SMB, "stored SD of %pd is stale, not used\n",
-			    dentry);
+		pr_err("hash value diff\n");
 		rc = -EINVAL;
 		goto out_free;
 	}
 
-	pntsd = acl.sd_buf;
+	*pntsd = acl.sd_buf;
 	if (acl.sd_size < sizeof(struct smb_ntsd)) {
-		rc = -EBADMSG;
-		goto malformed;
+		pr_err("sd size is invalid\n");
+		rc = -EINVAL;
+		goto out_free;
 	}
 
-	pntsd->osidoffset = cpu_to_le32(le32_to_cpu(pntsd->osidoffset) -
-					NDR_NTSD_OFFSETOF);
-	pntsd->gsidoffset = cpu_to_le32(le32_to_cpu(pntsd->gsidoffset) -
-					NDR_NTSD_OFFSETOF);
-	pntsd->dacloffset = cpu_to_le32(le32_to_cpu(pntsd->dacloffset) -
-					NDR_NTSD_OFFSETOF);
+	(*pntsd)->osidoffset = cpu_to_le32(le32_to_cpu((*pntsd)->osidoffset) -
+					   NDR_NTSD_OFFSETOF);
+	(*pntsd)->gsidoffset = cpu_to_le32(le32_to_cpu((*pntsd)->gsidoffset) -
+					   NDR_NTSD_OFFSETOF);
+	(*pntsd)->dacloffset = cpu_to_le32(le32_to_cpu((*pntsd)->dacloffset) -
+					   NDR_NTSD_OFFSETOF);
 
-	rc = ksmbd_sd_decode(acl.sd_buf, acl.sd_size, sd);
-malformed:
-	if (rc == -EBADMSG)
-		pr_warn_ratelimited("malformed stored security descriptor of %pd\n",
-				    dentry);
+	rc = acl.sd_size;
 out_free:
 	kfree(acl_ndr.data);
 	kfree(smb_acl);
 	kfree(def_smb_acl);
-	kfree(acl.sd_buf);
+	if (rc < 0) {
+		kfree(acl.sd_buf);
+		*pntsd = NULL;
+	}
 	kfree(n.data);
 	return rc;
 }
@@ -2008,13 +1936,7 @@ int ksmbd_vfs_fill_dentry_attrs(struct ksmbd_work *work,
 		rc = ksmbd_vfs_get_dos_attrib_xattr(idmap, dentry, &da);
 		if (rc > 0) {
 			ksmbd_kstat->file_attributes = cpu_to_le32(da.attr);
-			/*
-			 * Older ksmbd writers cleared XATTR_DOSINFO_CREATE_TIME on sparse
-			 * or compression updates. Fall back to using a non-zero stored time
-			 * for backwards compatibility.
-			 */
-			if ((da.flags & XATTR_DOSINFO_CREATE_TIME) || da.create_time > 0)
-				ksmbd_kstat->create_time = da.create_time;
+			ksmbd_kstat->create_time = da.create_time;
 		} else {
 			ksmbd_debug(VFS, "fail to load dos attribute.\n");
 		}
@@ -2412,10 +2334,6 @@ int ksmbd_vfs_set_init_posix_acl(const struct mnt_idmap *idmap,
 	}
 	posix_state_to_acl(&acl_state, acls->a_entries);
 
-	rc = mnt_want_write(path->mnt);
-	if (rc)
-		goto out;
-
 	rc = set_posix_acl(idmap, dentry, ACL_TYPE_ACCESS, acls);
 	if (rc < 0)
 		ksmbd_debug(SMB, "Set posix acl(ACL_TYPE_ACCESS) failed, rc : %d\n",
@@ -2427,9 +2345,7 @@ int ksmbd_vfs_set_init_posix_acl(const struct mnt_idmap *idmap,
 			ksmbd_debug(SMB, "Set posix acl(ACL_TYPE_DEFAULT) failed, rc : %d\n",
 				    rc);
 	}
-	mnt_drop_write(path->mnt);
 
-out:
 	free_acl_state(&acl_state);
 	posix_acl_release(acls);
 	return rc;
@@ -2496,7 +2412,7 @@ static int __ksmbd_vfs_set_compression(struct ksmbd_work *work,
 				       bool check_access)
 {
 	const struct cred *saved_cred = NULL;
-	struct file_kattr fa = { .flags_valid = true }; /* hint only */
+	struct file_kattr fa;
 	struct dentry *dentry = fp->filp->f_path.dentry;
 	const struct mnt_idmap *idmap = file_mnt_idmap(fp->filp);
 	u32 flags;
@@ -2532,7 +2448,6 @@ static int __ksmbd_vfs_set_compression(struct ksmbd_work *work,
 	}
 
 	if (flags != fa.flags) {
-		memset(&fa, 0, sizeof(fa));
 		fileattr_fill_flags(&fa, flags);
 		rc = mnt_want_write_file(fp->filp);
 		if (rc)
@@ -2560,15 +2475,10 @@ update_fattr:
 		rc = ksmbd_vfs_get_dos_attrib_xattr(idmap, dentry, &da);
 		if (rc <= 0) {
 			da.version = 4;
-			da.flags = 0;
-		} else {
-			/*
-			 * Heal the xattr damaged by older ksmbd writers which
-			 * wrongly cleared XATTR_DOSINFO_CREATE_TIME on compression
-			 * updates.
-			 */
-			if (da.create_time > 0)
-				da.flags |= XATTR_DOSINFO_CREATE_TIME;
+			da.itime = fp->itime;
+			da.create_time = fp->create_time;
+			da.flags = XATTR_DOSINFO_CREATE_TIME |
+				XATTR_DOSINFO_ITIME;
 		}
 
 		da.attr = le32_to_cpu(fp->f_ci->m_fattr);
