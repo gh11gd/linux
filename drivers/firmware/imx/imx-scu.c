@@ -105,13 +105,10 @@ static inline int imx_sc_to_linux_errno(int errno)
  */
 int imx_scu_get_handle(struct imx_sc_ipc **ipc)
 {
-	/* Pairs with the smp_store_release() in imx_scu_probe(). */
-	struct imx_sc_ipc *sc_ipc = smp_load_acquire(&imx_sc_ipc_handle);
-
-	if (!sc_ipc)
+	if (!imx_sc_ipc_handle)
 		return -EPROBE_DEFER;
 
-	*ipc = sc_ipc;
+	*ipc = imx_sc_ipc_handle;
 	return 0;
 }
 EXPORT_SYMBOL(imx_scu_get_handle);
@@ -348,12 +345,7 @@ static int imx_scu_probe(struct platform_device *pdev)
 		return ret;
 	init_completion(&sc_ipc->done);
 
-	/*
-	 * Consumers fetch the handle from their own probe, possibly on
-	 * another CPU, and then use the channels, the mutex and the completion
-	 * initialised above. Publish it with release semantics.
-	 */
-	smp_store_release(&imx_sc_ipc_handle, sc_ipc);
+	imx_sc_ipc_handle = sc_ipc;
 	ret = devm_add_action_or_reset(dev, imx_scu_clear_handle, sc_ipc);
 	if (ret)
 		return ret;

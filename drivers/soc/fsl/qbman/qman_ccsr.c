@@ -340,15 +340,6 @@ static void qm_get_version(u16 *id, u8 *major, u8 *minor)
 	*minor = v & 0xff;
 }
 
-static void qm_flush_dcache(unsigned long start, unsigned long end)
-{
-#ifdef CONFIG_PPC
-	flush_dcache_range(start, end);
-#elif defined(CONFIG_ARM64)
-	dcache_clean_poc(start, end);
-#endif
-}
-
 #define PFDR_AR_EN		BIT(31)
 static int qm_set_memory(enum qm_memory memory, u64 ba, u32 size)
 {
@@ -385,11 +376,14 @@ static int qm_set_memory(enum qm_memory memory, u64 ba, u32 size)
 	}
 	memset(ptr, 0, size);
 
+#ifdef CONFIG_PPC
 	/*
-	 * The cache must be flushed since QMan does non coherent accesses to
-	 * this memory
+	 * PPC doesn't appear to flush the cache on memunmap() but the
+	 * cache must be flushed since QMan does non coherent accesses
+	 * to this memory
 	 */
-	qm_flush_dcache((unsigned long)ptr, (unsigned long)ptr + size);
+	flush_dcache_range((unsigned long) ptr, (unsigned long) ptr+size);
+#endif
 	memunmap(ptr);
 
 	qm_ccsr_out(offset, upper_32_bits(ba));
@@ -867,10 +861,8 @@ static int fsl_qman_probe(struct platform_device *pdev)
 		return ret;
 
 	ret = qman_wq_alloc();
-	if (ret) {
-		qman_free_fq_table();
+	if (ret)
 		return ret;
-	}
 
 	__qman_probed = 1;
 

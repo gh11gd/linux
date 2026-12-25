@@ -816,8 +816,8 @@ static struct acpm_handle *acpm_get_by_node(struct device *dev,
 		dev_err(&pdev->dev,
 			"Failed to create device link to consumer %s.\n",
 			dev_name(dev));
-		module_put(pdev->dev.driver->owner);
 		platform_device_put(pdev);
+		module_put(pdev->dev.driver->owner);
 		return ERR_PTR(-EINVAL);
 	}
 

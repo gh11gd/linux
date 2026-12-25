@@ -31,27 +31,18 @@ struct cmdq_instruction {
 		};
 	};
 	union {
+		u16 offset;
+		u16 event;
+		u16 reg_dst;
+	};
+	union {
+		u8 subsys;
 		struct {
-			union {
-				u16 offset;
-				u16 event;
-				u16 reg_dst;
-			};
-			union {
-				u8 subsys;
-				struct {
-					u8 sop:5;
-					u8 arg_c_t:1;
-					u8 src_t:1;
-					u8 dst_t:1;
-				};
-			};
-		} __packed;
-
-		struct {
-			u32 offset_legacy:22;
-			u32 subsys_legacy:2;
-		} __packed;
+			u8 sop:5;
+			u8 arg_c_t:1;
+			u8 src_t:1;
+			u8 dst_t:1;
+		};
 	};
 	u8 op;
 };
@@ -95,7 +86,7 @@ int cmdq_dev_get_client_reg(struct device *dev,
 		client_reg->subsys = CMDQ_SUBSYS_INVALID;
 
 		/*
-		 * GCE v2/v3 support writing register PA with mask without subsys,
+		 * All GCEs support writing register PA with mask without subsys,
 		 * but this requires extra GCE instructions to convert the PA into
 		 * a format that GCE can handle, which is less performance than
 		 * directly using subsys. Therefore, when subsys is available,
@@ -228,16 +219,10 @@ int cmdq_pkt_write(struct cmdq_pkt *pkt, u8 subsys, u16 offset, u32 value)
 {
 	struct cmdq_instruction inst = {
 		.op = CMDQ_CODE_WRITE,
-		.value = value
+		.value = value,
+		.offset = offset,
+		.subsys = subsys
 	};
-
-	if (pkt->priv.legacy_isa) {
-		inst.offset_legacy = offset;
-		inst.subsys_legacy = subsys;
-	} else {
-		inst.offset = offset;
-		inst.subsys = subsys;
-	}
 	return cmdq_pkt_append_command(pkt, inst);
 }
 EXPORT_SYMBOL(cmdq_pkt_write);
@@ -474,16 +459,10 @@ int cmdq_pkt_poll(struct cmdq_pkt *pkt, u8 subsys,
 {
 	struct cmdq_instruction inst = {
 		.op = CMDQ_CODE_POLL,
-		.value = value
+		.value = value,
+		.offset = offset,
+		.subsys = subsys
 	};
-
-	if (pkt->priv.legacy_isa) {
-		inst.offset_legacy = offset;
-		inst.subsys_legacy = subsys;
-	} else {
-		inst.offset = offset;
-		inst.subsys = subsys;
-	}
 	return cmdq_pkt_append_command(pkt, inst);
 }
 EXPORT_SYMBOL(cmdq_pkt_poll);

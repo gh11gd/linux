@@ -912,7 +912,6 @@ struct tegra210_emc {
 
 	unsigned int training_interval;
 	struct timer_list training;
-	bool training_enabled;
 
 	enum tegra210_emc_refresh refresh;
 	unsigned int refresh_poll_interval;
@@ -924,7 +923,6 @@ struct tegra210_emc {
 	int clkchange_delay;
 
 	unsigned long resume_rate;
-	bool resume_refresh_poll;
 
 	struct {
 		struct dentry *root;

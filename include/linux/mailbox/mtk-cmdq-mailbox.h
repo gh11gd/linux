@@ -72,7 +72,6 @@ struct cmdq_cb_data {
 
 struct cmdq_mbox_priv {
 	u8 shift_pa;
-	bool legacy_isa;
 	dma_addr_t mminfra_offset;
 };
 

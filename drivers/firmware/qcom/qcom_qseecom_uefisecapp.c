@@ -604,12 +604,10 @@ static efi_status_t qsee_uefi_get_next_variable(struct qcuefi_client *qcuefi,
 	if (rsp_data->length > rsp_size)
 		return EFI_DEVICE_ERROR;
 
-	if (rsp_data->name_offset > rsp_data->length ||
-	    rsp_data->name_size > rsp_data->length - rsp_data->name_offset)
+	if (rsp_data->name_offset + rsp_data->name_size > rsp_data->length)
 		return EFI_DEVICE_ERROR;
 
-	if (rsp_data->guid_offset > rsp_data->length ||
-	    rsp_data->guid_size > rsp_data->length - rsp_data->guid_offset)
+	if (rsp_data->guid_offset + rsp_data->guid_size > rsp_data->length)
 		return EFI_DEVICE_ERROR;
 
 	if (rsp_data->name_size > *name_size) {
